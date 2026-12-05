@@ -1,4 +1,13 @@
 import { CategoryKey } from '../types';
+import {
+  getStoredItemSynchronous,
+  isPinLockEnabled,
+  isSessionLocked,
+  ProtectedStorageWriteResult,
+  readProtectedStoredItem,
+  writeProtectedStoredItem
+} from './cryptoStorage';
+import type { ProtectedDatasetReadResult } from './storage';
 
 export interface CategoryRule {
   id: string;
@@ -10,22 +19,104 @@ export interface CategoryRule {
 
 const RULES_STORAGE_KEY = 'wealth_habits_category_rules';
 
+function isValidCategoryRule(item: unknown): item is CategoryRule {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const candidate = item as Record<string, unknown>;
+  return (
+    typeof candidate.merchantPattern === 'string' &&
+    candidate.merchantPattern.length > 0 &&
+    typeof candidate.category === 'string' &&
+    candidate.category.length > 0
+  );
+}
+
+/**
+ * Authenticated read for locally stored learned category rules.
+ * Decrypts __WH_ENC__: payloads only when unlocked, validates structure,
+ * and never silently treats decryption failures as empty data or overwrites storage.
+ */
+export async function loadLearnedRulesSafely(): Promise<
+  ProtectedDatasetReadResult<CategoryRule[]>
+> {
+  const result = await readProtectedStoredItem(RULES_STORAGE_KEY);
+  if (result.status === 'missing') {
+    return { success: true, locked: false, data: [], hasStoredRecord: false };
+  }
+  if (result.status === 'locked') {
+    return {
+      success: false,
+      locked: true,
+      data: [],
+      hasStoredRecord: true,
+      error: result.error
+    };
+  }
+  if (result.status === 'error' || result.value === null) {
+    return {
+      success: false,
+      locked: false,
+      data: [],
+      hasStoredRecord: true,
+      error:
+        result.error ||
+        'Could not decrypt locally stored learned rules. Original encrypted records were preserved.'
+    };
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(result.value);
+    if (!Array.isArray(parsed) || !parsed.every(isValidCategoryRule)) {
+      return {
+        success: false,
+        locked: false,
+        data: [],
+        hasStoredRecord: true,
+        error:
+          'Stored learned category rules failed validation. Original encrypted records were preserved untouched.'
+      };
+    }
+
+    return {
+      success: true,
+      locked: false,
+      data: parsed,
+      hasStoredRecord: true
+    };
+  } catch {
+    return {
+      success: false,
+      locked: false,
+      data: [],
+      hasStoredRecord: true,
+      error:
+        'Stored learned category rules could not be parsed after decryption. Original encrypted records were preserved.'
+    };
+  }
+}
+
 export function getLearnedRules(): CategoryRule[] {
   try {
-    const raw = localStorage.getItem(RULES_STORAGE_KEY);
+    const raw = getStoredItemSynchronous(RULES_STORAGE_KEY);
     if (!raw) return [];
-    return JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CategoryRule[]) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * Persist learned category rules safely while respecting active PIN encryption.
+ * Never writes plaintext to localStorage when PIN lock is enabled.
+ */
+export async function saveLearnedRulesSafely(
+  rules: CategoryRule[]
+): Promise<ProtectedStorageWriteResult> {
+  return writeProtectedStoredItem(RULES_STORAGE_KEY, JSON.stringify(rules));
+}
+
 export function saveLearnedRules(rules: CategoryRule[]): void {
-  try {
-    localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(rules));
-  } catch (err) {
-    console.warn('Failed to save category rules', err);
-  }
+  void saveLearnedRulesSafely(rules);
 }
 
 /**
@@ -93,23 +184,25 @@ export function cleanPatternText(text: string): string {
     .trim();
 }
 
-/**
- * Automatically learns or updates a category rule for a merchant pattern.
- */
-export function learnCategoryRule(merchantText: string, category: CategoryKey): CategoryRule | null {
-  if (!merchantText || merchantText.trim().length < 3) return null;
-  const pattern = cleanPatternText(merchantText);
-  if (!pattern || pattern.length < 2) return null;
+export interface CategoryRuleMutationResult {
+  rule: CategoryRule | null;
+  rules: CategoryRule[];
+  writeResult: ProtectedStorageWriteResult;
+}
 
-  const rules = getLearnedRules();
-  const existingIndex = rules.findIndex((r) => r.merchantPattern === pattern);
+function buildUpdatedRuleList(
+  existingRules: CategoryRule[],
+  pattern: string,
+  category: CategoryKey
+): { updatedRule: CategoryRule; nextRules: CategoryRule[] } {
+  const existingIndex = existingRules.findIndex((r) => r.merchantPattern === pattern);
+  const nextRules = existingRules.map((r) => ({ ...r }));
 
   let updatedRule: CategoryRule;
-
   if (existingIndex >= 0) {
-    rules[existingIndex].category = category;
-    rules[existingIndex].usageCount += 1;
-    updatedRule = rules[existingIndex];
+    nextRules[existingIndex].category = category;
+    nextRules[existingIndex].usageCount += 1;
+    updatedRule = nextRules[existingIndex];
   } else {
     updatedRule = {
       id: `rule-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -118,10 +211,105 @@ export function learnCategoryRule(merchantText: string, category: CategoryKey): 
       createdAt: Date.now(),
       usageCount: 1
     };
-    rules.unshift(updatedRule);
+    nextRules.unshift(updatedRule);
   }
 
-  saveLearnedRules(rules);
+  return { updatedRule, nextRules };
+}
+
+/**
+ * Safely learns or updates a category rule while preserving PIN encryption.
+ * Reads existing rules via authenticated read first so valid ciphertext is never
+ * overwritten with a partial list if decryption fails or the session is locked.
+ */
+export async function learnCategoryRuleSafely(
+  merchantText: string,
+  category: CategoryKey
+): Promise<CategoryRuleMutationResult> {
+  if (!merchantText || merchantText.trim().length < 3) {
+    return {
+      rule: null,
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: false,
+        encrypted: false,
+        error: 'Merchant keyword must be at least 3 characters.'
+      }
+    };
+  }
+  const pattern = cleanPatternText(merchantText);
+  if (!pattern || pattern.length < 2) {
+    return {
+      rule: null,
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: false,
+        encrypted: false,
+        error: 'Merchant keyword could not be normalized into a valid pattern.'
+      }
+    };
+  }
+
+  if (isPinLockEnabled() && isSessionLocked()) {
+    return {
+      rule: null,
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: true,
+        encrypted: false,
+        error: 'Session is locked. Unlock with your passcode before updating learned rules.'
+      }
+    };
+  }
+
+  const loaded = await loadLearnedRulesSafely();
+  if (!loaded.success) {
+    return {
+      rule: null,
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: loaded.locked,
+        encrypted: false,
+        error:
+          loaded.error ||
+          'Could not read existing learned rules. Your previous rules were preserved untouched.'
+      }
+    };
+  }
+
+  const { updatedRule, nextRules } = buildUpdatedRuleList(loaded.data, pattern, category);
+  const writeResult = await saveLearnedRulesSafely(nextRules);
+  return {
+    rule: writeResult.success ? updatedRule : null,
+    rules: writeResult.success ? nextRules : loaded.data,
+    writeResult
+  };
+}
+
+/**
+ * Automatically learns or updates a category rule for a merchant pattern.
+ * When PIN lock is enabled, routes through encrypted safe storage and refuses writes while locked.
+ */
+export function learnCategoryRule(merchantText: string, category: CategoryKey): CategoryRule | null {
+  if (!merchantText || merchantText.trim().length < 3) return null;
+  const pattern = cleanPatternText(merchantText);
+  if (!pattern || pattern.length < 2) return null;
+
+  if (isPinLockEnabled()) {
+    if (isSessionLocked()) {
+      return null;
+    }
+    const { updatedRule } = buildUpdatedRuleList(getLearnedRules(), pattern, category);
+    void learnCategoryRuleSafely(merchantText, category);
+    return updatedRule;
+  }
+
+  const { updatedRule, nextRules } = buildUpdatedRuleList(getLearnedRules(), pattern, category);
+  saveLearnedRules(nextRules);
   return updatedRule;
 }
 
@@ -278,19 +466,98 @@ export const DEFAULT_CATEGORY_RULES: Array<{ merchantPattern: string; category: 
   { merchantPattern: 'internal transfer', category: 'SELF_TRANSFER' }
 ];
 
-export function resetCategoryRulesToDefault(): CategoryRule[] {
-  const seeded: CategoryRule[] = DEFAULT_CATEGORY_RULES.map((r, i) => ({
+function createDefaultCategoryRuleList(): CategoryRule[] {
+  return DEFAULT_CATEGORY_RULES.map((r, i) => ({
     id: `default-${i}`,
     merchantPattern: r.merchantPattern,
     category: r.category,
     createdAt: Date.now(),
     usageCount: 1
   }));
+}
+
+export async function resetCategoryRulesToDefaultSafely(): Promise<{
+  rules: CategoryRule[];
+  writeResult: ProtectedStorageWriteResult;
+}> {
+  if (isPinLockEnabled() && isSessionLocked()) {
+    return {
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: true,
+        encrypted: false,
+        error: 'Session is locked. Unlock with your passcode before resetting learned rules.'
+      }
+    };
+  }
+  const seeded = createDefaultCategoryRuleList();
+  const writeResult = await saveLearnedRulesSafely(seeded);
+  return {
+    rules: writeResult.success ? seeded : [],
+    writeResult
+  };
+}
+
+export function resetCategoryRulesToDefault(): CategoryRule[] {
+  if (isPinLockEnabled()) {
+    if (isSessionLocked()) return [];
+    const seeded = createDefaultCategoryRuleList();
+    void saveLearnedRulesSafely(seeded);
+    return seeded;
+  }
+  const seeded = createDefaultCategoryRuleList();
   saveLearnedRules(seeded);
   return seeded;
 }
 
+export async function removeCategoryRuleSafely(idOrPattern: string): Promise<{
+  rules: CategoryRule[];
+  writeResult: ProtectedStorageWriteResult;
+}> {
+  if (isPinLockEnabled() && isSessionLocked()) {
+    return {
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: true,
+        encrypted: false,
+        error: 'Session is locked. Unlock with your passcode before removing learned rules.'
+      }
+    };
+  }
+
+  const loaded = await loadLearnedRulesSafely();
+  if (!loaded.success) {
+    return {
+      rules: [],
+      writeResult: {
+        success: false,
+        locked: loaded.locked,
+        encrypted: false,
+        error:
+          loaded.error ||
+          'Could not read existing learned rules. Your previous rules were preserved untouched.'
+      }
+    };
+  }
+
+  const filtered = loaded.data.filter(
+    (r) => r.id !== idOrPattern && r.merchantPattern !== idOrPattern
+  );
+  const writeResult = await saveLearnedRulesSafely(filtered);
+  return {
+    rules: writeResult.success ? filtered : loaded.data,
+    writeResult
+  };
+}
+
 export function removeCategoryRule(idOrPattern: string): void {
+  if (isPinLockEnabled()) {
+    if (isSessionLocked()) return;
+    void removeCategoryRuleSafely(idOrPattern);
+    return;
+  }
   const rules = getLearnedRules().filter(
     (r) => r.id !== idOrPattern && r.merchantPattern !== idOrPattern
   );

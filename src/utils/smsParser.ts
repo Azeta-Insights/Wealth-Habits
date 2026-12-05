@@ -1,6 +1,10 @@
 import { CategoryKey, TRANSACTION_CATEGORIES, TransactionEntity } from '../types';
 import { matchLearnedCategory } from './categoryRules';
 import { matchCustomCategory } from './customCategories';
+import {
+  buildTransactionFingerprint,
+  extractIdentifiersFromText
+} from './duplicateDetection';
 
 export interface BankSenderRule {
   bankName: string;
@@ -21,12 +25,139 @@ export const BANK_RULES: BankSenderRule[] = [
   { bankName: 'Fidelity Bank', senderPatterns: ['fidelity', 'fidelitybank', 'fidelity bank'] }
 ];
 
+const EXTRA_SELF_TRANSFER_PROVIDERS = [
+  'wema', 'alat', 'sterling', 'fcmb', 'ecobank', 'union bank', 'polaris',
+  'providus', 'keystone', 'jaiz', 'taj', 'carbon', 'fairmoney', 'vbank',
+  'piggyvest', 'piggy vest', 'cowrywise', 'owealth', 'bamboo', 'risevest',
+  'trove', 'chaka'
+];
+
+const OWN_ACCOUNT_NOUNS = [
+  'account', 'acct', 'a c', 'bank', 'wallet', 'savings', 'save', 'vault'
+];
+
+const PLACEHOLDER_DISPLAY_NAMES = new Set([
+  'guest',
+  'guest explorer',
+  'user',
+  'wealth habits user',
+  'personal wealth journal',
+  'anonymous',
+  'anonymous user'
+]);
+
+const EXPLICIT_TRANSFER_WORDING_REGEX =
+  /\b(?:trf|transfer|xfer|nip|fip|inward|outward|interbank|instant\s*pay)\b/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeClassificationText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeFullDisplayName(userName?: string | null): string | null {
+  if (!userName || typeof userName !== 'string') return null;
+  if (userName.includes('@')) return null;
+
+  const normalized = normalizeClassificationText(userName);
+  if (!normalized || PLACEHOLDER_DISPLAY_NAMES.has(normalized)) return null;
+
+  const tokens = normalized.split(' ').filter(Boolean);
+  const substantiveAlphabeticTokens = tokens.filter((t) => /^[a-z]{2,}$/.test(t));
+  if (tokens.length < 2 || substantiveAlphabeticTokens.length < 2 || normalized.length < 5) {
+    return null;
+  }
+
+  return normalized;
+}
+
+function buildOwnAccountProviderPattern(): string {
+  const providerTerms = new Set<string>([
+    ...OWN_ACCOUNT_NOUNS,
+    ...EXTRA_SELF_TRANSFER_PROVIDERS
+  ]);
+
+  for (const rule of BANK_RULES) {
+    const normalizedBankName = normalizeClassificationText(rule.bankName);
+    if (normalizedBankName) providerTerms.add(normalizedBankName);
+    for (const pattern of rule.senderPatterns) {
+      const normalizedPattern = normalizeClassificationText(pattern);
+      if (normalizedPattern && !/^\d+$/.test(normalizedPattern)) {
+        providerTerms.add(normalizedPattern);
+      }
+    }
+  }
+
+  return Array.from(providerTerms)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join('|');
+}
+
+const OWN_ACCOUNT_TARGET_PATTERN = buildOwnAccountProviderPattern();
+const MY_ACCOUNT_OR_PROVIDER_REGEX = new RegExp(
+  `\\b(?:to|from|into|in|on|via)\\s+(?:my\\s+own|my)\\s+(?:${OWN_ACCOUNT_TARGET_PATTERN})\\b`
+);
+
+export function isSelfTransferNarration(narration: string, userName?: string | null): boolean {
+  if (!narration || !narration.trim()) return false;
+
+  const lower = narration.toLowerCase();
+  const normalized = normalizeClassificationText(narration);
+  if (!normalized) return false;
+
+  const selfTransferKeywords = TRANSACTION_CATEGORIES.SELF_TRANSFER?.keywords || [];
+  for (const keyword of selfTransferKeywords) {
+    const normalizedKeyword = normalizeClassificationText(keyword);
+    if (
+      keyword &&
+      (lower.includes(keyword.toLowerCase()) ||
+        (normalizedKeyword && normalized.includes(normalizedKeyword)))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    /\b(?:self\s+(?:trf|transfer|xfer|funding|deposit|withdrawal)|(?:trf|transfer|xfer)\s+(?:to|from)\s+self)\b/.test(
+      normalized
+    ) ||
+    /\b(?:internal|inter\s*account)\s+(?:trf|transfer|xfer|funding|movement)\b/.test(normalized) ||
+    /\bown\s+(?:bank\s+|savings\s+|wallet\s+)?(?:account|acct|trf|transfer|xfer)\b/.test(normalized) ||
+    /\b(?:to|from|into|between)\s+(?:my\s+)?own\s+(?:[a-z0-9]+\s+){0,2}(?:account|acct|bank|wallet|savings)\b/.test(
+      normalized
+    ) ||
+    /\bbetween\s+(?:my\s+)?accounts\b/.test(normalized) ||
+    MY_ACCOUNT_OR_PROVIDER_REGEX.test(normalized)
+  ) {
+    return true;
+  }
+
+  // Match complete normalized user display name only together with explicit transfer wording
+  const normalizedFullName = normalizeFullDisplayName(userName);
+  if (normalizedFullName && EXPLICIT_TRANSFER_WORDING_REGEX.test(normalized)) {
+    const fullNameRegex = new RegExp(`(?:^|\\s)${escapeRegExp(normalizedFullName)}(?:\\s|$)`);
+    if (fullNameRegex.test(normalized)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
- * 4-Priority Hierarchical Matching:
+ * 5-Priority Hierarchical Matching:
  * 1. User-learned custom rules (matchLearnedCategory)
  * 2. Custom user-created categories (matchCustomCategory)
- * 3. Expanded 15-category Nigerian keyword lists
- * 4. Fallback: Default to 'OTHER'
+ * 3. Internal / Self Transfer detection (checked before generic categories like SAVINGS_INVEST)
+ * 4. Expanded Nigerian category keyword lists
+ * 5. Fallback: Default to 'OTHER'
  */
 export function matchCategoryFromNarration(narration: string, userName?: string | null): CategoryKey {
   if (!narration || !narration.trim()) return 'OTHER';
@@ -43,19 +174,16 @@ export function matchCategoryFromNarration(narration: string, userName?: string 
     return customCat as CategoryKey;
   }
 
-  const lower = narration.toLowerCase();
-
-  // If user's name is known and appears in narration alongside transfer/to, treat as SELF_TRANSFER
-  if (userName && userName.trim().length >= 3) {
-    const lowerName = userName.trim().toLowerCase();
-    if (lower.includes(lowerName) && (lower.includes('trf') || lower.includes('transfer') || lower.includes('to '))) {
-      return 'SELF_TRANSFER';
-    }
+  // 3. Third Priority: Check SELF_TRANSFER before generic categories (e.g. SAVINGS_INVEST)
+  if (isSelfTransferNarration(narration, userName)) {
+    return 'SELF_TRANSFER';
   }
 
-  // 3. Third Priority: Check expanded 16-category Nigerian keywords
+  const lower = narration.toLowerCase();
+
+  // 4. Fourth Priority: Check remaining Nigerian category keywords
   for (const [key, category] of Object.entries(TRANSACTION_CATEGORIES)) {
-    if (key === 'OTHER') continue;
+    if (key === 'OTHER' || key === 'SELF_TRANSFER') continue;
     for (const keyword of category.keywords) {
       if (keyword && lower.includes(keyword.toLowerCase())) {
         return key as CategoryKey;
@@ -63,7 +191,7 @@ export function matchCategoryFromNarration(narration: string, userName?: string 
     }
   }
 
-  // 4. Fallback: Default to OTHER only if no match is found
+  // 5. Fallback: Default to OTHER only if no match is found
   return 'OTHER';
 }
 
@@ -159,15 +287,17 @@ export function extractDateFromAlert(text: string): number {
           monthNum = Math.max(0, parseInt(month, 10) - 1);
         }
 
-        let hours = 12;
+        let hours = 0;
         let mins = 0;
+        let secs = 0;
         if (timeStr) {
           const timeParts = timeStr.split(':');
-          hours = parseInt(timeParts[0], 10) || 12;
+          hours = parseInt(timeParts[0], 10) || 0;
           mins = parseInt(timeParts[1], 10) || 0;
+          secs = parseInt(timeParts[2], 10) || 0;
         }
 
-        const d = new Date(year, monthNum, day, hours, mins);
+        const d = new Date(year, monthNum, day, hours, mins, secs, 0);
         if (!isNaN(d.getTime())) {
           return d.getTime();
         }
@@ -175,7 +305,10 @@ export function extractDateFromAlert(text: string): number {
     }
   }
 
-  return Date.now();
+  // Fallback to local calendar midnight today when no date/time is present in the alert
+  // so undated alerts are not treated as having an exact minute-level bank timestamp
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
 }
 
 export function extractNarration(text: string, isDebit: boolean): string {
@@ -247,7 +380,8 @@ export function generateSimpleHash(
 export function parseSmsText(
   body: string,
   sender?: string,
-  timestamp?: number
+  timestamp?: number,
+  userName?: string | null
 ): Omit<TransactionEntity, 'id'> | null {
   if (!body || !body.trim()) return null;
   const lowerBody = body.toLowerCase();
@@ -263,14 +397,13 @@ export function parseSmsText(
   const resolvedTimestamp = timestamp || extractDateFromAlert(body);
   const bankName = identifyBankName(sender, body);
   const narration = extractNarration(body, debit);
-  let category = matchCategoryFromNarration(narration);
+  const { transactionRef, sessionId, accountIdentifier } = extractIdentifiersFromText(body);
+  let category = matchCategoryFromNarration(narration, userName);
   if (category === 'OTHER') {
-    category = matchCategoryFromNarration(body);
+    category = matchCategoryFromNarration(body, userName);
   }
 
-  const hash = generateSimpleHash(bankName, amount, type, resolvedTimestamp, narration);
-
-  return {
+  const candidate: Omit<TransactionEntity, 'id'> = {
     amount,
     type,
     category,
@@ -278,28 +411,32 @@ export function parseSmsText(
     bankName,
     source: 'SMS',
     timestamp: resolvedTimestamp,
-    deduplicationHash: hash
+    transactionRef,
+    sessionId,
+    accountIdentifier
   };
+
+  candidate.deduplicationHash =
+    buildTransactionFingerprint(candidate) ||
+    generateSimpleHash(bankName, amount, type, resolvedTimestamp, narration);
+
+  return candidate;
 }
 
-export function parseBatchAlerts(text: string): Array<Omit<TransactionEntity, 'id'>> {
+export function parseBatchAlerts(
+  text: string,
+  userName?: string | null
+): Array<Omit<TransactionEntity, 'id'>> {
   if (!text || !text.trim()) return [];
   // Split by multiple newlines or common delimiter separators
   const blocks = text.split(/(?:\r?\n\s*\r?\n|---|\*{3,})/);
   const results: Array<Omit<TransactionEntity, 'id'>> = [];
-  const seenHashes = new Set<string>();
 
   for (const block of blocks) {
     const trimmed = block.trim();
     if (!trimmed) continue;
-    const parsed = parseSmsText(trimmed);
+    const parsed = parseSmsText(trimmed, undefined, undefined, userName);
     if (parsed) {
-      if (parsed.deduplicationHash && seenHashes.has(parsed.deduplicationHash)) {
-        continue;
-      }
-      if (parsed.deduplicationHash) {
-        seenHashes.add(parsed.deduplicationHash);
-      }
       results.push(parsed);
     }
   }

@@ -15,21 +15,27 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { UserProfile } from '../types';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   signInWithGoogle,
   signInWithEmail,
   registerWithEmail,
   resetPassword,
   signInAsGuest,
-  logOut,
   mapFirebaseUserToProfile,
   auth
 } from '../utils/firebase';
+import {
+  validateDisplayName,
+  validateEmailForProfile
+} from '../utils/firestoreValidation';
 
 interface SignInModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveProfile: (profile: UserProfile) => void;
+  onSignOut: () => Promise<void>;
+  onAuthenticatedUser?: (user: FirebaseUser) => Promise<void> | void;
   initialProfile: UserProfile | null;
 }
 
@@ -39,6 +45,8 @@ export const SignInModal: React.FC<SignInModalProps> = ({
   isOpen,
   onClose,
   onSaveProfile,
+  onSignOut,
+  onAuthenticatedUser,
   initialProfile
 }) => {
   const [authMode, setAuthMode] = useState<AuthMode>('sign_in');
@@ -82,6 +90,15 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     }
   };
 
+  const commitAuthenticatedUser = async (user: FirebaseUser) => {
+    if (onAuthenticatedUser) {
+      await onAuthenticatedUser(user);
+    } else {
+      const profile = mapFirebaseUserToProfile(user);
+      onSaveProfile(profile);
+    }
+  };
+
   // Handle Google Sign In
   const handleGoogleSignIn = async () => {
     setIsLoading(true);
@@ -89,8 +106,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     setSuccessMessage(null);
     try {
       const user = await signInWithGoogle();
-      const profile = mapFirebaseUserToProfile(user);
-      onSaveProfile(profile);
+      await commitAuthenticatedUser(user);
       setSuccessMessage('Signed in with Google successfully!');
       setTimeout(() => {
         onClose();
@@ -110,15 +126,22 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     setSuccessMessage(null);
 
     try {
+      const emailCheck = validateEmailForProfile(email);
+      if (!emailCheck.valid) {
+        setErrorMessage(emailCheck.error);
+        setIsLoading(false);
+        return;
+      }
+
       if (authMode === 'sign_in') {
-        const user = await signInWithEmail(email, password);
-        const profile = mapFirebaseUserToProfile(user);
-        onSaveProfile(profile);
+        const user = await signInWithEmail(emailCheck.value, password);
+        await commitAuthenticatedUser(user);
         setSuccessMessage('Welcome back! Signed in successfully.');
         setTimeout(() => onClose(), 1000);
       } else if (authMode === 'register') {
-        if (!displayName.trim()) {
-          setErrorMessage('Please enter your name.');
+        const nameCheck = validateDisplayName(displayName);
+        if (!nameCheck.valid) {
+          setErrorMessage(nameCheck.error);
           setIsLoading(false);
           return;
         }
@@ -127,18 +150,12 @@ export const SignInModal: React.FC<SignInModalProps> = ({
           setIsLoading(false);
           return;
         }
-        const user = await registerWithEmail(email, password, displayName);
-        const profile = mapFirebaseUserToProfile(user);
-        onSaveProfile(profile);
+        const user = await registerWithEmail(emailCheck.value, password, nameCheck.value);
+        await commitAuthenticatedUser(user);
         setSuccessMessage('Account created successfully!');
         setTimeout(() => onClose(), 1000);
       } else if (authMode === 'forgot_password') {
-        if (!email.trim()) {
-          setErrorMessage('Please provide your account email address.');
-          setIsLoading(false);
-          return;
-        }
-        await resetPassword(email);
+        await resetPassword(emailCheck.value);
         setSuccessMessage('Password reset link sent! Please check your email inbox.');
         setTimeout(() => {
           setAuthMode('sign_in');
@@ -159,8 +176,7 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     setSuccessMessage(null);
     try {
       const user = await signInAsGuest();
-      const profile = mapFirebaseUserToProfile(user);
-      onSaveProfile(profile);
+      await commitAuthenticatedUser(user);
       setSuccessMessage('Connected as Guest. Your reflections are saved locally and in your private session.');
       setTimeout(() => onClose(), 1200);
     } catch (err) {
@@ -170,11 +186,12 @@ export const SignInModal: React.FC<SignInModalProps> = ({
     }
   };
 
-  // Handle Sign Out
+  // Handle Sign Out via central App lifecycle (same cleanup path as Settings sign-out)
   const handleSignOut = async () => {
     setIsLoading(true);
+    setErrorMessage(null);
     try {
-      await logOut();
+      await onSignOut();
       onClose();
     } catch (err) {
       setErrorMessage(parseFirebaseError(err));

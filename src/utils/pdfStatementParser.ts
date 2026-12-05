@@ -6,10 +6,11 @@ export { isOpayInternalMirrorRow };
 export async function parseStatementPdf(
   file: File,
   password?: string,
-  onProgress?: (currentPage: number, totalPages: number, status: string) => void
+  onProgress?: (currentPage: number, totalPages: number, status: string) => void,
+  userName?: string | null
 ): Promise<StatementParseResult> {
   return parseStatementWithAiOcr(file, (status) => {
     onProgress?.(1, 1, status);
-  }, password);
+  }, password, userName);
 }
 // END OF FILE

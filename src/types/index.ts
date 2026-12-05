@@ -166,9 +166,17 @@ export const TRANSACTION_CATEGORIES: Record<string, TransactionCategoryInfo> = {
     displayName: 'Internal / Self Transfer',
     emoji: '🔄',
     keywords: [
-      'self transfer', 'trf to self', 'own account', 'to my kuda', 'to my opay',
-      'to my zenith', 'to my gtbank', 'to my access', 'to my first bank', 'to my uba',
-      'internal transfer', 'between accounts', 'self trf', 'my account', 'own transfer'
+      'self transfer', 'trf to self', 'transfer to self', 'trf from self', 'transfer from self',
+      'own account', 'own acct', 'own transfer', 'internal transfer', 'between accounts',
+      'between my accounts', 'self trf', 'my account', 'my acct',
+      'to my kuda', 'from my kuda', 'to my opay', 'from my opay',
+      'to my zenith', 'from my zenith', 'to my gtbank', 'from my gtbank',
+      'to my access', 'from my access', 'to my first bank', 'from my first bank',
+      'to my uba', 'from my uba', 'to my moniepoint', 'from my moniepoint',
+      'to my palmpay', 'from my palmpay', 'to my piggyvest', 'from my piggyvest',
+      'to my cowrywise', 'from my cowrywise', 'to my stanbic', 'from my stanbic',
+      'to my fidelity', 'from my fidelity', 'to my wema', 'from my wema',
+      'to my alat', 'from my alat'
     ]
   },
   OTHER: {
@@ -241,6 +249,9 @@ export interface TransactionEntity {
   timestamp: number;
   reflection?: ReflectionType | null;
   deduplicationHash?: string | null;
+  transactionRef?: string | null;
+  sessionId?: string | null;
+  accountIdentifier?: string | null;
 }
 
 export interface UserProfile {

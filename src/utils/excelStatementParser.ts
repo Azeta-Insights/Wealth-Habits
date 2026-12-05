@@ -1,12 +1,22 @@
 import * as XLSX from 'xlsx';
 import { CategoryKey, StatementParseResult, TransactionEntity, TransactionType } from '../types';
 import { generateSimpleHash, identifyBankName, matchCategoryFromNarration } from './smsParser';
+import {
+  buildTransactionFingerprint,
+  extractIdentifiersFromText,
+  normalizeAccountIdentifier,
+  normalizeUniqueId,
+  parseStatementTimestamp
+} from './duplicateDetection';
 
 /**
  * Robust Excel (.xlsx, .xls) and CSV parser tailored for Nigerian bank statement formats.
  * Automatically identifies header rows, column mappings, amounts, dates, and transaction types.
  */
-export async function parseStatementExcel(file: File): Promise<StatementParseResult> {
+export async function parseStatementExcel(
+  file: File,
+  userName?: string | null
+): Promise<StatementParseResult> {
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
 
@@ -42,6 +52,7 @@ export async function parseStatementExcel(file: File): Promise<StatementParseRes
     headerTextSample += rows[i].map(c => String(c)).join(' ') + ' ';
   }
   const detectedBank = identifyBankName(file.name, headerTextSample);
+  const headerAccountIdentifier = extractIdentifiersFromText(headerTextSample).accountIdentifier;
 
   // Search for the table header row
   let headerRowIndex = -1;
@@ -51,6 +62,9 @@ export async function parseStatementExcel(file: File): Promise<StatementParseRes
   let creditColIdx = -1;
   let amountColIdx = -1;
   let typeColIdx = -1;
+  let refColIdx = -1;
+  let sessionColIdx = -1;
+  let accountColIdx = -1;
 
   for (let r = 0; r < Math.min(25, rows.length); r++) {
     const row = rows[r].map(c => String(c).trim().toLowerCase());
@@ -62,6 +76,19 @@ export async function parseStatementExcel(file: File): Promise<StatementParseRes
     const crIdx = row.findIndex(c => c === 'credit' || c === 'cr' || c === 'credit (ngn)' || c.includes('deposit') || c.includes('money in'));
     const amtIdx = row.findIndex(c => c === 'amount' || c === 'txn amount' || c === 'amount (ngn)');
     const tIdx = row.findIndex(c => c === 'type' || c === 'txn type' || c === 'dr/cr' || c === 'transaction type');
+    const sessIdx = row.findIndex(c => c.includes('session'));
+    const rfIdx = row.findIndex(
+      c =>
+        !c.includes('session') &&
+        (c === 'ref' ||
+          c.includes('reference') ||
+          c.includes('txn id') ||
+          c.includes('trans id') ||
+          c.includes('transaction id') ||
+          c.includes('tran id') ||
+          c.includes('doc no'))
+    );
+    const accIdx = row.findIndex(c => c.includes('account') || c === 'acct' || c.includes('acct no'));
 
     if (dIdx !== -1 && (nIdx !== -1 || drIdx !== -1 || crIdx !== -1 || amtIdx !== -1)) {
       headerRowIndex = r;
@@ -71,6 +98,9 @@ export async function parseStatementExcel(file: File): Promise<StatementParseRes
       creditColIdx = crIdx;
       amountColIdx = amtIdx;
       typeColIdx = tIdx;
+      refColIdx = rfIdx;
+      sessionColIdx = sessIdx;
+      accountColIdx = accIdx;
       break;
     }
   }
@@ -168,17 +198,32 @@ export async function parseStatementExcel(file: File): Promise<StatementParseRes
     }
 
     if (amount > 0) {
-      if (type === 'DEBIT') {
-        totalDebits += amount;
-      } else {
-        totalCredits += amount;
-      }
+      const inlineIds = extractIdentifiersFromText(narration);
+      const colSessionId =
+        sessionColIdx !== -1 ? normalizeUniqueId(String(rawRow[sessionColIdx] || ''), 8) : null;
+      const colTransactionRef =
+        refColIdx !== -1 ? normalizeUniqueId(String(rawRow[refColIdx] || ''), 6) : null;
+      const colAccountId =
+        accountColIdx !== -1 ? normalizeAccountIdentifier(String(rawRow[accountColIdx] || '')) : null;
+
+      const sessionId = colSessionId || inlineIds.sessionId;
+      const rawRef = colTransactionRef || inlineIds.transactionRef;
+      const transactionRef = rawRef && rawRef !== sessionId ? rawRef : null;
+      // Use statement-level issuing account identity; never treat beneficiary accounts in narration as issuing account.
+      const accountIdentifier = headerAccountIdentifier || colAccountId;
 
       const cleanNarr = cleanNarration(narration);
-      const category: CategoryKey = matchCategoryFromNarration(cleanNarr);
-      const hash = generateSimpleHash(detectedBank, amount, type, timestamp, cleanNarr);
+      const category: CategoryKey = matchCategoryFromNarration(cleanNarr, userName);
 
-      transactions.push({
+      if (category !== 'SELF_TRANSFER') {
+        if (type === 'DEBIT') {
+          totalDebits += amount;
+        } else {
+          totalCredits += amount;
+        }
+      }
+
+      const candidate: Omit<TransactionEntity, 'id'> = {
         amount,
         type,
         category,
@@ -186,8 +231,16 @@ export async function parseStatementExcel(file: File): Promise<StatementParseRes
         bankName: detectedBank,
         source: 'STATEMENT',
         timestamp,
-        deduplicationHash: hash
-      });
+        transactionRef,
+        sessionId,
+        accountIdentifier
+      };
+
+      candidate.deduplicationHash =
+        buildTransactionFingerprint(candidate) ||
+        generateSimpleHash(detectedBank, amount, type, timestamp, cleanNarr);
+
+      transactions.push(candidate);
     }
   }
 
@@ -216,40 +269,8 @@ function looksLikeDate(str: string): boolean {
 }
 
 function parseExcelDate(dateStr: string): number {
-  const parts = dateStr.split(/[\/\-\. ]/);
-  if (parts.length >= 3) {
-    let day = parseInt(parts[0], 10);
-    let month = parts[1];
-    let year = parseInt(parts[2], 10);
-
-    if (parts[0].length === 4) {
-      // YYYY-MM-DD format
-      year = parseInt(parts[0], 10);
-      month = parts[1];
-      day = parseInt(parts[2], 10);
-    }
-
-    if (year < 100) year += 2000;
-
-    const months: Record<string, number> = {
-      jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
-      jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
-    };
-
-    let monthNum = 0;
-    if (isNaN(Number(month))) {
-      const mLower = month.toLowerCase().substring(0, 3);
-      monthNum = months[mLower] ?? 0;
-    } else {
-      monthNum = Math.max(0, parseInt(month, 10) - 1);
-    }
-
-    const d = new Date(year, monthNum, day);
-    if (!isNaN(d.getTime())) return d.getTime();
-  }
-
-  const fallback = Date.parse(dateStr);
-  return !isNaN(fallback) ? fallback : Date.now();
+  const parsed = parseStatementTimestamp(dateStr);
+  return parsed ?? Date.now();
 }
 
 function inferTypeFromNarration(narr: string): TransactionType {

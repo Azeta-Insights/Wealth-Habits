@@ -1,9 +1,17 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import { GoogleGenAI, Type } from '@google/genai';
-import { StatementParseResult, TransactionEntity, TransactionType, CategoryKey } from '../types';
+import { StatementParseResult, TransactionEntity, CategoryKey } from '../types';
 import { matchCategoryFromNarration, generateSimpleHash } from './smsParser';
+import {
+  buildTransactionFingerprint,
+  extractIdentifiersFromText,
+  normalizeAccountIdentifier,
+  normalizeProviderName,
+  normalizeUniqueId,
+  parseStatementTimestamp
+} from './duplicateDetection';
+import { getCurrentUserIdToken } from './firebase';
 
-// Disable separate worker file requirement so it runs reliably on Vercel without 404 errors
+// Disable separate worker file requirement for reliable containerized execution
 try {
   pdfjsLib.GlobalWorkerOptions.workerSrc = '';
 } catch (e) {
@@ -26,51 +34,133 @@ export function isOpayInternalMirrorRow(text: string): boolean {
   );
 }
 
+interface ServerParsedTransaction {
+  date?: string;
+  narration?: string;
+  amount?: number;
+  type?: string;
+  bankName?: string;
+  transactionRef?: string;
+  sessionId?: string;
+  accountIdentifier?: string;
+}
+
+interface ServerParseResponse {
+  success?: boolean;
+  error?: string;
+  result?: {
+    bankName?: string;
+    accountIdentifier?: string;
+    fileName?: string;
+    transactions?: ServerParsedTransaction[];
+  };
+}
+
+// Client-side timeout exceeds the server's 25-second processing deadline so server 504s arrive first
+const CLIENT_PARSE_TIMEOUT_MS = 35_000;
+
+function getSafeUserErrorMessage(status: number, serverError?: string): string {
+  const cleanedServerError =
+    typeof serverError === 'string' &&
+    serverError.trim().length > 0 &&
+    serverError.trim().length <= 300 &&
+    !/^\s*<!doctype|^\s*<html|<pre>|\bat\s+\S+\s*\(/i.test(serverError)
+      ? serverError.trim()
+      : '';
+
+  if (cleanedServerError) {
+    return cleanedServerError;
+  }
+
+  switch (status) {
+    case 400:
+      return 'This statement file could not be processed. Please verify the file is a valid PDF or image, or upload an Excel (.xlsx) or CSV statement.';
+    case 401:
+      return 'Please sign in to analyze PDF or image statements, or upload an Excel (.xlsx) or CSV statement.';
+    case 403:
+      return 'Your current session is not permitted to use AI statement analysis. Please sign in or upload an Excel (.xlsx) or CSV statement.';
+    case 413:
+      return 'This statement file is too large for AI analysis. Please upload a smaller PDF or image (under 10 MB), or upload an Excel (.xlsx) or CSV statement.';
+    case 415:
+      return 'Unsupported document format. Please upload a valid PDF, PNG, JPEG, or WebP file, or upload an Excel (.xlsx) or CSV statement.';
+    case 429:
+      return 'You have reached the temporary limit for AI statement scans. Please try again shortly, or upload an Excel (.xlsx) or CSV statement.';
+    case 502:
+      return 'The statement analysis service returned an unexpected response. Please try again in a moment, or upload an Excel (.xlsx) or CSV statement.';
+    case 503:
+      return 'The statement analysis service is temporarily unavailable. Please try again shortly, or upload an Excel (.xlsx) or CSV statement.';
+    case 504:
+      return 'Statement analysis timed out before completing. Please try again, or upload an Excel (.xlsx) or CSV statement.';
+    default:
+      return 'Statement analysis could not be completed right now. Please try again, or upload an Excel (.xlsx) or CSV statement.';
+  }
+}
+
+function tryParseServerJson(rawText: string): ServerParseResponse | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  // Reject obvious HTML error pages quickly without throwing noisy parse errors
+  if (/^<!doctype\s+html|^<html\b/i.test(trimmed)) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as ServerParseResponse;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function parseStatementWithAiOcr(
   file: File,
   onProgress?: (status: string) => void,
-  password?: string
+  password?: string,
+  userName?: string | null
 ): Promise<StatementParseResult> {
   onProgress?.('Extracting text from statement...');
 
-  const apiKey = import.meta.env.VITE_GEMINI_API_KEY || '';
-  if (!apiKey) {
-    throw new Error('Gemini API key is missing. Please add VITE_GEMINI_API_KEY in your Vercel Environment Variables.');
-  }
-
   let fullText = '';
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 
   // 1. Try reading PDF text locally with pdfjs-dist (running synchronously without worker)
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({
-      data: arrayBuffer,
-      password: password || undefined
-    });
-    const pdf = await loadingTask.promise;
-    const numPages = pdf.numPages;
+  if (isPdf) {
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const loadingTask = pdfjsLib.getDocument({
+        data: arrayBuffer,
+        password: password || undefined
+      });
+      const pdf = await loadingTask.promise;
+      const numPages = pdf.numPages;
 
-    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-      onProgress?.(`Reading page ${pageNum} of ${numPages} locally...`);
-      const page = await pdf.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      const pageText = textContent.items.map((item: any) => item.str).join(' ');
-      fullText += `\n--- Page ${pageNum} ---\n` + pageText;
-    }
-  } catch (pdfErr: any) {
-    console.warn('Local PDF text extraction warning:', pdfErr);
-    if (pdfErr?.name === 'PasswordException' || (pdfErr?.message && pdfErr.message.toLowerCase().includes('password'))) {
-      throw pdfErr; // Let password prompt modal handle it
+      for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+        onProgress?.(`Reading page ${pageNum} of ${numPages} locally...`);
+        const page = await pdf.getPage(pageNum);
+        const textContent = await page.getTextContent();
+        const pageText = textContent.items.map((item: any) => item.str).join(' ');
+        fullText += `\n--- Page ${pageNum} ---\n` + pageText;
+      }
+    } catch (pdfErr: any) {
+      console.warn('Local PDF text extraction warning:', pdfErr);
+      if (
+        pdfErr?.name === 'PasswordException' ||
+        (pdfErr?.message && pdfErr.message.toLowerCase().includes('password'))
+      ) {
+        throw pdfErr; // Let password prompt modal handle it
+      }
     }
   }
 
-  onProgress?.('Analyzing transactions with Gemini 3.8 Flash...');
+  onProgress?.('Sending statement for AI-assisted transaction extraction...');
 
-  const ai = new GoogleGenAI({ apiKey });
-
-  let contentsPayload: any;
+  let requestBody: Record<string, string>;
   if (fullText.trim().length > 50) {
-    contentsPayload = [{ text: `You are an expert Nigerian bank statement parser. Extract all user transactions from this statement text:\n\n${fullText.slice(0, 30000)}` }];
+    requestBody = {
+      extractedText: fullText.slice(0, 30000),
+      fileName: file.name
+    };
   } else {
     const base64Data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -82,102 +172,124 @@ export async function parseStatementWithAiOcr(
       reader.readAsDataURL(file);
     });
 
-    contentsPayload = [
-      {
-        inlineData: {
-          mimeType: file.type || 'application/pdf',
-          data: base64Data
-        }
-      },
-      {
-        text: 'Analyze this bank statement document and extract all individual user transactions.'
-      }
-    ];
+    requestBody = {
+      fileBase64: base64Data,
+      mimeType: file.type || (isPdf ? 'application/pdf' : 'image/jpeg'),
+      fileName: file.name
+    };
   }
 
-  const prompt = `
-  Extract all individual user transactions from the provided document or text.
-  
-  CRITICAL RULES:
-  1. OPAY STATEMENTS: IGNORE and EXCLUDE internal funding mirror rows like "OWealth Withdrawal (Transaction Payment)", "(Transaction Payment)", "OWealth Withdrawal", "Auto-save to OWealth Balance", "Opening Balance", and "Closing Balance".
-  2. For each valid transaction, extract:
-     - date: Standard ISO date string YYYY-MM-DD
-     - narration: Clean description, merchant name, or recipient
-     - amount: Positive number
-     - type: 'DEBIT' or 'CREDIT'
-     - bankName: Bank name (e.g., OPay, GTBank, Access, Zenith, Kuda, etc.)
+  const initialIdToken = await getCurrentUserIdToken(false);
+  if (!initialIdToken) {
+    throw new Error(getSafeUserErrorMessage(401));
+  }
 
-  Return the data strictly matching the requested JSON schema.
-  `;
+  const sendParseRequest = async (idToken: string): Promise<Response> => {
+    const controller = new AbortController();
+    let clientTimedOut = false;
+    const timeoutId = setTimeout(() => {
+      clientTimedOut = true;
+      controller.abort();
+    }, CLIENT_PARSE_TIMEOUT_MS);
 
-  let response: any = null;
-  let attempts = 0;
-  while (attempts < 3) {
     try {
-      response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: [...contentsPayload, { text: prompt }],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              bankName: { type: Type.STRING },
-              transactions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    date: { type: Type.STRING },
-                    narration: { type: Type.STRING },
-                    amount: { type: Type.NUMBER },
-                    type: { type: Type.STRING, enum: ['DEBIT', 'CREDIT'] },
-                    bankName: { type: Type.STRING }
-                  },
-                  required: ['date', 'narration', 'amount', 'type']
-                }
-              }
-            },
-            required: ['bankName', 'transactions']
-          }
-        }
+      return await fetch('/api/parse-statement', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
       });
-      break;
-    } catch (err: any) {
-      attempts++;
-      if (attempts >= 3) throw err;
-      await new Promise((r) => setTimeout(r, 2000 * attempts));
+    } catch (fetchErr: unknown) {
+      const errName = fetchErr instanceof Error ? fetchErr.name : '';
+      if (clientTimedOut || errName === 'AbortError') {
+        throw new Error(
+          'Statement analysis timed out waiting for the server. Please try again, or upload an Excel (.xlsx) or CSV statement.'
+        );
+      }
+      throw new Error(
+        'Could not reach the statement analysis server. Please check your internet connection and try again, or upload an Excel (.xlsx) or CSV statement.'
+      );
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  let response = await sendParseRequest(initialIdToken);
+
+  // If the cached Firebase ID token expired right before the request, force-refresh once and retry
+  if (response.status === 401) {
+    const refreshedToken = await getCurrentUserIdToken(true);
+    if (refreshedToken && refreshedToken !== initialIdToken) {
+      response = await sendParseRequest(refreshedToken);
     }
   }
 
-  const textResponse = response?.text;
-  if (!textResponse) {
-    throw new Error('No response received from Gemini AI.');
+  let rawText = '';
+  try {
+    rawText = await response.text();
+  } catch {
+    throw new Error(getSafeUserErrorMessage(response.status));
   }
 
-  const parsed = JSON.parse(textResponse);
-  let rawTxs = parsed.transactions || [];
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const isJsonContentType = contentType.includes('application/json') || contentType.includes('+json');
+  const payload = tryParseServerJson(rawText);
+
+  if (!response.ok) {
+    const serverMessage = isJsonContentType || payload ? payload?.error : undefined;
+    throw new Error(getSafeUserErrorMessage(response.status, serverMessage));
+  }
+
+  if (!payload || !payload.success || !payload.result) {
+    throw new Error(getSafeUserErrorMessage(502, payload?.error));
+  }
+
+  const detectedBank = payload.result.bankName || 'Bank Statement';
+  const hasRecognizedStatementProvider = Boolean(normalizeProviderName(detectedBank));
+  const textHeaderAccount = extractIdentifiersFromText(fullText.slice(0, 1500)).accountIdentifier;
+  const statementAccountId =
+    normalizeAccountIdentifier(payload.result.accountIdentifier) || textHeaderAccount;
+  let rawTxs = Array.isArray(payload.result.transactions) ? payload.result.transactions : [];
 
   // Code-level safeguard filter for OPay internal mirror rows
-  rawTxs = rawTxs.filter((t: any) => !isOpayInternalMirrorRow(t.narration));
+  rawTxs = rawTxs.filter((t) => !isOpayInternalMirrorRow(t.narration || ''));
 
   let totalCredits = 0;
   let totalDebits = 0;
 
-  const transactions = rawTxs.map((t: any, idx: number) => {
+  const fallbackTodayMidnight = (() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+  })();
+
+  const transactions: Array<Omit<TransactionEntity, 'id'>> = rawTxs.map((t) => {
     const amount = Number(t.amount) || 0;
     const type = (t.type === 'CREDIT' ? 'CREDIT' : 'DEBIT') as 'CREDIT' | 'DEBIT';
-    if (type === 'CREDIT') totalCredits += amount;
-    else totalDebits += amount;
 
-    const timestamp = Date.parse(t.date) || Date.now() - idx * 1000;
+    const timestamp = parseStatementTimestamp(t.date) ?? fallbackTodayMidnight;
     const cleanNarration = t.narration || 'Bank Statement Item';
-    const category: CategoryKey = matchCategoryFromNarration(cleanNarration);
+    const category: CategoryKey = matchCategoryFromNarration(cleanNarration, userName);
 
-    const bankName = t.bankName || parsed.bankName || 'Bank Statement';
-    const hash = generateSimpleHash(bankName, amount, type, timestamp, cleanNarration);
+    if (category !== 'SELF_TRANSFER') {
+      if (type === 'CREDIT') totalCredits += amount;
+      else totalDebits += amount;
+    }
 
-    return {
+    // Always use the statement's issuing provider when recognized so a destination/counterparty
+    // bank mentioned in a withdrawal or transfer row never replaces the statement provider.
+    const bankName = hasRecognizedStatementProvider ? detectedBank : t.bankName || detectedBank;
+    const inlineIds = extractIdentifiersFromText(cleanNarration);
+    const sessionId = normalizeUniqueId(t.sessionId, 8) || inlineIds.sessionId;
+    const rawRef = normalizeUniqueId(t.transactionRef, 6) || inlineIds.transactionRef;
+    const transactionRef = rawRef && rawRef !== sessionId ? rawRef : null;
+    // Always use statement-level issuing account identity; never use beneficiary/destination accounts from narration.
+    const accountIdentifier = statementAccountId;
+
+    const candidate: Omit<TransactionEntity, 'id'> = {
       amount,
       type,
       category,
@@ -186,16 +298,23 @@ export async function parseStatementWithAiOcr(
       source: 'STATEMENT' as const,
       timestamp,
       reflection: null,
-      deduplicationHash: hash
+      transactionRef,
+      sessionId,
+      accountIdentifier
     };
+
+    candidate.deduplicationHash =
+      buildTransactionFingerprint(candidate) ||
+      generateSimpleHash(bankName, amount, type, timestamp, cleanNarration);
+
+    return candidate;
   });
 
   return {
-    bankName: parsed.bankName || 'Bank Statement',
+    bankName: detectedBank,
     fileName: file.name,
     transactions,
     totalCredits,
     totalDebits
   };
 }
-// END OF FILE

@@ -38,9 +38,10 @@ export const MonthlySummaryCardModal: React.FC<MonthlySummaryCardModalProps> = (
   const now = Date.now();
   const thirtyDaysAgo = now - 30 * 24 * 60 * 60 * 1000;
   const monthTxs = transactions.filter((t) => t.timestamp >= thirtyDaysAgo);
+  const nonTransferMonthTxs = monthTxs.filter((t) => t.category !== 'SELF_TRANSFER');
 
-  const debits = monthTxs.filter((t) => t.type === 'DEBIT');
-  const credits = monthTxs.filter((t) => t.type === 'CREDIT');
+  const debits = nonTransferMonthTxs.filter((t) => t.type === 'DEBIT');
+  const credits = nonTransferMonthTxs.filter((t) => t.type === 'CREDIT');
   const totalDebits = debits.reduce((sum, t) => sum + t.amount, 0);
   const totalCredits = credits.reduce((sum, t) => sum + t.amount, 0);
 

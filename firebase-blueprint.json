@@ -5,12 +5,12 @@
       "description": "User profile with personal display preferences and account metadata",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Unique user UID from Firebase Auth" },
-        "displayName": { "type": "string", "description": "User display name" },
-        "email": { "type": "string", "format": "email", "description": "User email address" },
-        "photoUrl": { "type": "string", "description": "User avatar URL" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Account creation timestamp" },
-        "lastLogin": { "type": "string", "format": "date-time", "description": "Last sign in timestamp" }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Unique user UID from Firebase Auth (immutable)" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Trimmed user display name" },
+        "email": { "type": "string", "format": "email", "minLength": 1, "maxLength": 200, "description": "User email address" },
+        "photoUrl": { "type": "string", "maxLength": 1024, "description": "Optional HTTP(S) user avatar URL or empty string" },
+        "createdAt": { "type": "string", "format": "date-time", "minLength": 20, "maxLength": 64, "description": "ISO-8601 account creation timestamp (immutable after creation)" },
+        "lastLogin": { "type": "string", "format": "date-time", "minLength": 20, "maxLength": 64, "description": "ISO-8601 last sign in timestamp" }
       },
       "required": ["id", "displayName", "email"]
     },
@@ -19,17 +19,21 @@
       "description": "Financial transaction logged manually or extracted from Nigerian bank SMS / statement",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Unique transaction ID" },
-        "userId": { "type": "string", "description": "Owner user UID" },
-        "amount": { "type": "number", "description": "Transaction amount in Naira" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Unique transaction ID matching document ID (immutable)" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner user UID matching parent path (immutable)" },
+        "amount": { "type": "number", "description": "Non-negative transaction amount in Naira" },
         "type": { "type": "string", "enum": ["DEBIT", "CREDIT"], "description": "Transaction direction" },
-        "category": { "type": "string", "description": "Assigned spending category" },
-        "narration": { "type": "string", "description": "Description or bank narration" },
-        "bankName": { "type": "string", "description": "Nigerian issuing bank name" },
-        "source": { "type": "string", "enum": ["MANUAL", "SMS", "STATEMENT"], "description": "Source origin of transaction" },
-        "timestamp": { "type": "number", "description": "Transaction timestamp in epoch ms" },
-        "reflection": { "type": "string", "enum": ["NEED", "WANT"], "description": "Mindfulness reflection classification" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+        "category": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Assigned spending category key (built-in or CUSTOM_*)" },
+        "narration": { "type": "string", "maxLength": 500, "description": "Description or bank narration" },
+        "bankName": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Optional normalized issuing bank display name" },
+        "source": { "type": "string", "enum": ["MANUAL", "SMS", "STATEMENT"], "description": "Source origin of transaction (immutable)" },
+        "timestamp": { "type": "number", "description": "Positive transaction timestamp in epoch ms" },
+        "reflection": { "type": "string", "enum": ["NEED", "WANT"], "description": "Optional mindfulness reflection classification (removed via deleteField() when cleared)" },
+        "createdAt": { "type": "string", "format": "date-time", "minLength": 20, "maxLength": 64, "description": "ISO-8601 creation timestamp (immutable after creation)" },
+        "deduplicationHash": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Optional normalized fingerprint for duplicate detection" },
+        "transactionRef": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional bank transaction reference or ID" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional NIP or transfer session ID" },
+        "accountIdentifier": { "type": "string", "minLength": 1, "maxLength": 32, "description": "Optional masked/last-4 account identifier" }
       },
       "required": ["id", "userId", "amount", "type", "category", "narration", "source", "timestamp"]
     },
@@ -38,25 +42,25 @@
       "description": "User response to reflective spending prompts",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Unique reflection key or insight ID" },
-        "userId": { "type": "string", "description": "Owner user UID" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Unique reflection key or insight ID matching document ID (immutable)" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner user UID matching parent path (immutable)" },
         "reflection": { "type": "string", "enum": ["NEED", "WANT"], "description": "Mindfulness reflection value" },
-        "updatedAt": { "type": "number", "description": "Timestamp of reflection update" }
+        "updatedAt": { "type": "number", "description": "Positive timestamp of reflection update in epoch ms" }
       },
       "required": ["id", "userId", "reflection", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "entity": "user",
+      "schema": "user",
       "description": "User profile document"
     },
     "/users/{userId}/transactions/{transactionId}": {
-      "entity": "transaction",
+      "schema": "transaction",
       "description": "Private transactions subcollection belonging to the user"
     },
     "/users/{userId}/reflections/{reflectionId}": {
-      "entity": "reflection",
+      "schema": "reflection",
       "description": "Private reflections subcollection belonging to the user"
     }
   }

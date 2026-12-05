@@ -1,9 +1,17 @@
 import { CategoryKey, StatementParseResult, TransactionEntity, TransactionType } from '../types';
 import { generateSimpleHash, identifyBankName, matchCategoryFromNarration } from './smsParser';
+import {
+  buildTransactionFingerprint,
+  extractIdentifiersFromText,
+  normalizeAccountIdentifier,
+  normalizeUniqueId,
+  parseStatementTimestamp
+} from './duplicateDetection';
 
 export function parseStatementCsv(
   content: string,
-  fileName: string
+  fileName: string,
+  userName?: string | null
 ): StatementParseResult {
   const lines = content.split(/\r?\n/).filter(line => line.trim().length > 0);
   const transactions: Array<Omit<TransactionEntity, 'id'>> = [];
@@ -28,6 +36,9 @@ export function parseStatementCsv(
   let colCredit = -1;
   let colAmount = -1;
   let colType = -1;
+  let colRef = -1;
+  let colSession = -1;
+  let colAccount = -1;
 
   for (let i = 0; i < Math.min(lines.length, 15); i++) {
     const cols = parseCsvLine(lines[i].toLowerCase());
@@ -51,6 +62,22 @@ export function parseStatementCsv(
       if (col.includes('type') || col.includes('cr/dr')) {
         if (colType === -1) colType = c;
       }
+      if (col.includes('session')) {
+        if (colSession === -1) colSession = c;
+      } else if (
+        col === 'ref' ||
+        col.includes('reference') ||
+        col.includes('txn id') ||
+        col.includes('trans id') ||
+        col.includes('transaction id') ||
+        col.includes('trn id') ||
+        col.includes('doc no')
+      ) {
+        if (colRef === -1) colRef = c;
+      }
+      if (col.includes('account') || col === 'acct' || col.includes('acct no')) {
+        if (colAccount === -1) colAccount = c;
+      }
     }
     if ((colDebit !== -1 || colAmount !== -1) && (colDesc !== -1 || colDate !== -1)) {
       headerIndex = i;
@@ -58,7 +85,9 @@ export function parseStatementCsv(
     }
   }
 
-  const bankName = identifyBankName(fileName, content.substring(0, 1000));
+  const headerSample = content.substring(0, 1200);
+  const bankName = identifyBankName(fileName, headerSample);
+  const headerAccountIdentifier = extractIdentifiersFromText(headerSample).accountIdentifier;
 
   const startIdx = headerIndex !== -1 ? headerIndex + 1 : 0;
   for (let i = startIdx; i < lines.length; i++) {
@@ -117,56 +146,55 @@ export function parseStatementCsv(
       }
     }
 
-    // Parse date if possible
+    // Parse date/time if possible
     if (colDate !== -1 && cols[colDate]) {
-      const rawDate = cols[colDate].trim();
-      const parsedDate = Date.parse(rawDate);
-      if (!isNaN(parsedDate) && parsedDate > 0) {
-        timestamp = parsedDate;
-      } else {
-        // Try Nigerian formats: DD/MM/YYYY, DD-MM-YYYY, DD-MMM-YYYY
-        const parts = rawDate.split(/[\/\-\.\s]/).filter(Boolean);
-        if (parts.length >= 3) {
-          const day = parseInt(parts[0], 10);
-          let month = 0;
-          if (isNaN(Number(parts[1]))) {
-            const mNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-            const mIdx = mNames.indexOf(parts[1].toLowerCase().substring(0, 3));
-            month = mIdx !== -1 ? mIdx : 0;
-          } else {
-            month = parseInt(parts[1], 10) - 1;
-          }
-          let year = parseInt(parts[2], 10);
-          if (year < 100) year += 2000;
-          const dt = new Date(year, month, day);
-          if (!isNaN(dt.getTime())) {
-            timestamp = dt.getTime();
-          }
-        }
+      const parsedTs = parseStatementTimestamp(cols[colDate]);
+      if (parsedTs) {
+        timestamp = parsedTs;
       }
     }
 
     if (amount > 0 && narration.length > 0) {
-      if (type === 'DEBIT') {
-        totalDebits += amount;
-      } else {
-        totalCredits += amount;
+      const inlineIds = extractIdentifiersFromText(narration);
+      const colSessionId = colSession !== -1 ? normalizeUniqueId(cols[colSession], 8) : null;
+      const colTransactionRef = colRef !== -1 ? normalizeUniqueId(cols[colRef], 6) : null;
+      const colAccountId = colAccount !== -1 ? normalizeAccountIdentifier(cols[colAccount]) : null;
+
+      const sessionId = colSessionId || inlineIds.sessionId;
+      const rawRef = colTransactionRef || inlineIds.transactionRef;
+      const transactionRef = rawRef && rawRef !== sessionId ? rawRef : null;
+      // Use statement-level issuing account identity; never treat beneficiary accounts in narration as issuing account.
+      const accountIdentifier = headerAccountIdentifier || colAccountId;
+
+      const category: CategoryKey = matchCategoryFromNarration(narration, userName);
+      const cleanedNarration = cleanStatementNarration(narration);
+
+      if (category !== 'SELF_TRANSFER') {
+        if (type === 'DEBIT') {
+          totalDebits += amount;
+        } else {
+          totalCredits += amount;
+        }
       }
 
-      let category: CategoryKey = matchCategoryFromNarration(narration);
-
-      const hash = generateSimpleHash(bankName, amount, type, timestamp, narration);
-
-      transactions.push({
+      const candidate: Omit<TransactionEntity, 'id'> = {
         amount,
         type,
         category,
-        narration: cleanStatementNarration(narration),
+        narration: cleanedNarration,
         bankName,
         source: 'STATEMENT',
         timestamp,
-        deduplicationHash: hash
-      });
+        transactionRef,
+        sessionId,
+        accountIdentifier
+      };
+
+      candidate.deduplicationHash =
+        buildTransactionFingerprint(candidate) ||
+        generateSimpleHash(bankName, amount, type, timestamp, cleanedNarration);
+
+      transactions.push(candidate);
     }
   }
 

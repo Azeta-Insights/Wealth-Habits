@@ -1,9 +1,38 @@
 import React from 'react';
-import { Lightbulb, ReceiptText, PlusCircle, Settings, Sparkles, Lock } from 'lucide-react';
+import {
+  Home,
+  Wallet,
+  Target,
+  Landmark,
+  Lightbulb,
+  Settings,
+  Lock
+} from 'lucide-react';
 import { UserProfile } from '../types';
 import { BrandLogo } from './BrandLogo';
 
-export type NavTab = 'insights' | 'transactions' | 'add' | 'settings';
+export type NavTab =
+  | 'home'
+  | 'money'
+  | 'goals'
+  | 'wealth'
+  | 'insights'
+  | 'add'
+  | 'settings';
+
+type PrimaryNavDestination = 'home' | 'money' | 'goals' | 'wealth' | 'insights';
+
+const PRIMARY_DESTINATIONS: Array<{
+  id: PrimaryNavDestination;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'money', label: 'Money', icon: Wallet },
+  { id: 'goals', label: 'Goals', icon: Target },
+  { id: 'wealth', label: 'Wealth', icon: Landmark },
+  { id: 'insights', label: 'Insights', icon: Lightbulb }
+];
 
 interface NavbarProps {
   activeTab: NavTab;
@@ -23,152 +52,156 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLockNow
 }) => {
   return (
-    <header className="sticky top-0 z-40 bg-[#FAF7F2]/90 backdrop-blur-md border-b border-[#E8E2D9]">
+    <header className="sticky top-0 z-40 bg-[#F7F5EF]/95 backdrop-blur-md border-b border-[#E8EAE4]">
       <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 sm:h-18">
-          {/* Logo & Title */}
-          <div className="cursor-pointer group py-1" onClick={() => onSelectTab('insights')}>
+        <div className="flex items-center justify-between gap-4 sm:gap-8 h-16">
+          {/* Zone 1: Brand Logo (navigates to Home) */}
+          <button
+            type="button"
+            onClick={() => onSelectTab('home')}
+            className="cursor-pointer group py-1 text-left shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F] rounded-xl"
+            aria-label="Go to Home"
+          >
             <BrandLogo size="md" showText={true} />
-          </div>
+          </button>
 
-          {/* Desktop Navigation Tabs (inline when lg: screen) */}
-          <nav className="hidden md:flex items-center space-x-1 lg:space-x-2">
-            <button
-              onClick={() => onSelectTab('insights')}
-              className={`flex items-center space-x-2 py-2 px-3.5 rounded-xl font-medium text-xs sm:text-sm transition-all ${
-                activeTab === 'insights'
-                  ? 'bg-[#E4ECE4] text-[#233227] font-bold shadow-sm'
-                  : 'text-[#6B7268] hover:text-[#233227] hover:bg-[#EFE9DE]/60'
-              }`}
-            >
-              <Lightbulb className={`w-4 h-4 ${activeTab === 'insights' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-              <span>Insights</span>
-            </button>
-
-            <button
-              onClick={() => onSelectTab('transactions')}
-              className={`flex items-center space-x-2 py-2 px-3.5 rounded-xl font-medium text-xs sm:text-sm transition-all ${
-                activeTab === 'transactions'
-                  ? 'bg-[#E4ECE4] text-[#233227] font-bold shadow-sm'
-                  : 'text-[#6B7268] hover:text-[#233227] hover:bg-[#EFE9DE]/60'
-              }`}
-            >
-              <ReceiptText className={`w-4 h-4 ${activeTab === 'transactions' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-              <span>Transactions</span>
-            </button>
-
-            <button
-              onClick={() => onSelectTab('add')}
-              className={`flex items-center space-x-2 py-2 px-3.5 rounded-xl font-medium text-xs sm:text-sm transition-all ${
-                activeTab === 'add'
-                  ? 'bg-[#E4ECE4] text-[#233227] font-bold shadow-sm'
-                  : 'text-[#6B7268] hover:text-[#233227] hover:bg-[#EFE9DE]/60'
-              }`}
-            >
-              <PlusCircle className={`w-4 h-4 ${activeTab === 'add' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-              <span>Add Expense</span>
-            </button>
-
-            <button
-              onClick={() => onSelectTab('settings')}
-              className={`flex items-center space-x-2 py-2 px-3.5 rounded-xl font-medium text-xs sm:text-sm transition-all ${
-                activeTab === 'settings'
-                  ? 'bg-[#E4ECE4] text-[#233227] font-bold shadow-sm'
-                  : 'text-[#6B7268] hover:text-[#233227] hover:bg-[#EFE9DE]/60'
-              }`}
-            >
-              <Settings className={`w-4 h-4 ${activeTab === 'settings' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-              <span>Settings</span>
-            </button>
+          {/* Zone 2: Desktop Primary Five-Destination Navigation */}
+          <nav
+            className="hidden md:flex items-center gap-1 lg:gap-2"
+            aria-label="Main navigation"
+          >
+            {PRIMARY_DESTINATIONS.map(({ id, label, icon: Icon }) => {
+              const isActive = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onSelectTab(id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex items-center gap-1.5 px-3 lg:px-3.5 py-2 border-b-2 text-sm transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F] rounded-t-lg ${
+                    isActive
+                      ? 'border-[#24372F] text-[#24372F] font-semibold'
+                      : 'border-transparent text-[#292D2A]/70 hover:text-[#24372F] hover:border-[#A9B9A5]'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 ${
+                      isActive ? 'text-[#24372F]' : 'text-[#292D2A]/50'
+                    }`}
+                  />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
           </nav>
 
-          {/* User Profile / Lock / Sign In Pill */}
-          <div className="flex items-center space-x-2 sm:space-x-3">
+          {/* Zone 3: Account, Settings & Lock Utilities */}
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {isPinEnabled && onLockNow && (
               <button
+                type="button"
                 onClick={onLockNow}
                 title="Lock app now"
-                className="p-2 sm:px-3 sm:py-1.5 rounded-full sm:rounded-xl bg-[#EFE9DE] hover:bg-[#E2D9CA] text-[#233227] transition border border-[#E2D9CA] flex items-center space-x-1.5 text-xs font-semibold"
+                aria-label="Lock app now"
+                className="p-2 sm:px-3 sm:py-1.5 rounded-full bg-[#E8EAE4] hover:bg-[#A9B9A5]/40 text-[#24372F] transition-colors border border-[#E8EAE4] flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F]"
               >
-                <Lock className="w-4 h-4 text-[#3D5A45]" />
+                <Lock className="w-4 h-4 text-[#24372F]" />
                 <span className="hidden sm:inline">Lock App</span>
               </button>
             )}
 
             {userProfile ? (
               <button
+                type="button"
                 onClick={() => onSelectTab('settings')}
-                className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#EFE9DE] hover:bg-[#E4ECE4] transition-colors border border-[#E2D9CA] text-xs font-medium text-[#344D3A]"
+                title="Profile & Settings"
+                aria-label="Profile and Settings"
+                aria-current={activeTab === 'settings' ? 'page' : undefined}
+                className={`flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-full transition-colors border text-xs font-medium whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F] ${
+                  activeTab === 'settings'
+                    ? 'bg-[#E8EAE4] border-[#24372F]/40 text-[#24372F]'
+                    : 'bg-white hover:bg-[#E8EAE4] border-[#E8EAE4] text-[#24372F]'
+                }`}
               >
                 {userProfile.photoUrl ? (
-                  <img src={userProfile.photoUrl} alt="" className="w-6 h-6 rounded-full object-cover" />
+                  <img
+                    src={userProfile.photoUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover shrink-0"
+                  />
                 ) : (
-                  <div className="w-6 h-6 rounded-full bg-[#3D5A45] text-white flex items-center justify-center text-[11px] font-bold">
-                    {(userProfile.displayName?.trim() || userProfile.email?.trim() || 'U').charAt(0).toUpperCase()}
+                  <div className="w-6 h-6 rounded-full bg-[#24372F] text-[#F7F5EF] flex items-center justify-center text-[11px] font-bold shrink-0">
+                    {(
+                      userProfile.displayName?.trim() ||
+                      userProfile.email?.trim() ||
+                      'U'
+                    )
+                      .charAt(0)
+                      .toUpperCase()}
                   </div>
                 )}
-                <span className="font-semibold">{userProfile.displayName || userProfile.email || 'Account'}</span>
+                <span className="font-semibold max-w-[100px] sm:max-w-[120px] truncate hidden sm:inline">
+                  {userProfile.displayName || userProfile.email || 'Account'}
+                </span>
+                <Settings className="w-3.5 h-3.5 text-[#292D2A]/60 shrink-0" />
               </button>
             ) : (
-              <button
-                onClick={onOpenSignIn}
-                className="text-xs font-semibold px-4 py-2 rounded-full bg-[#3D5A45] hover:bg-[#344D3A] text-white transition-all shadow-sm"
-              >
-                Sign In
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('settings')}
+                  title="Settings"
+                  aria-label="Open Settings"
+                  aria-current={activeTab === 'settings' ? 'page' : undefined}
+                  className={`p-2 rounded-full transition-colors border shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F] ${
+                    activeTab === 'settings'
+                      ? 'bg-[#E8EAE4] border-[#24372F]/40 text-[#24372F]'
+                      : 'bg-white hover:bg-[#E8EAE4] border-[#E8EAE4] text-[#292D2A]/75 hover:text-[#24372F]'
+                  }`}
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSignIn}
+                  className="text-xs font-semibold px-4 py-2 rounded-full bg-[#24372F] hover:bg-[#292D2A] text-[#F7F5EF] transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F]"
+                >
+                  Sign In
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Mobile & Small Screen Navigation Tabs (Visible on screens < md) */}
-        <nav className="flex md:hidden items-center justify-around border-t border-[#E8E2D9]/60 -mb-px">
-          <button
-            onClick={() => onSelectTab('insights')}
-            className={`flex items-center space-x-1.5 py-2.5 px-2 border-b-2 font-medium text-xs transition-all ${
-              activeTab === 'insights'
-                ? 'border-[#3D5A45] text-[#233227] font-bold'
-                : 'border-transparent text-[#6B7268] hover:text-[#233227]'
-            }`}
-          >
-            <Lightbulb className={`w-4 h-4 ${activeTab === 'insights' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-            <span>Insights</span>
-          </button>
-
-          <button
-            onClick={() => onSelectTab('transactions')}
-            className={`flex items-center space-x-1.5 py-2.5 px-2 border-b-2 font-medium text-xs transition-all ${
-              activeTab === 'transactions'
-                ? 'border-[#3D5A45] text-[#233227] font-bold'
-                : 'border-transparent text-[#6B7268] hover:text-[#233227]'
-            }`}
-          >
-            <ReceiptText className={`w-4 h-4 ${activeTab === 'transactions' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-            <span>Transactions</span>
-          </button>
-
-          <button
-            onClick={() => onSelectTab('add')}
-            className={`flex items-center space-x-1.5 py-2.5 px-2 border-b-2 font-medium text-xs transition-all ${
-              activeTab === 'add'
-                ? 'border-[#3D5A45] text-[#233227] font-bold'
-                : 'border-transparent text-[#6B7268] hover:text-[#233227]'
-            }`}
-          >
-            <PlusCircle className={`w-4 h-4 ${activeTab === 'add' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-            <span>Add</span>
-          </button>
-
-          <button
-            onClick={() => onSelectTab('settings')}
-            className={`flex items-center space-x-1.5 py-2.5 px-2 border-b-2 font-medium text-xs transition-all ${
-              activeTab === 'settings'
-                ? 'border-[#3D5A45] text-[#233227] font-bold'
-                : 'border-transparent text-[#6B7268] hover:text-[#233227]'
-            }`}
-          >
-            <Settings className={`w-4 h-4 ${activeTab === 'settings' ? 'text-[#3D5A45]' : 'text-[#8A9588]'}`} />
-            <span>Settings</span>
-          </button>
+        {/* Mobile Five-Destination Primary Navigation */}
+        <nav
+          className="grid grid-cols-5 md:hidden border-t border-[#E8EAE4] -mb-px"
+          aria-label="Mobile navigation"
+        >
+          {PRIMARY_DESTINATIONS.map(({ id, label, icon: Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSelectTab(id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-1 min-h-[44px] border-b-2 text-[11px] transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#24372F] ${
+                  isActive
+                    ? 'border-[#24372F] text-[#24372F] font-semibold'
+                    : 'border-transparent text-[#292D2A]/70 hover:text-[#24372F]'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 ${
+                    isActive ? 'text-[#24372F]' : 'text-[#292D2A]/50'
+                  }`}
+                />
+                <span>{label}</span>
+              </button>
+            );
+          })}
         </nav>
       </div>
     </header>

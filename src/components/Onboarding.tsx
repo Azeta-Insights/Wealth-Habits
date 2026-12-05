@@ -48,9 +48,11 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
             <ArrowRight className="w-5 h-5 transition-transform duration-200 group-hover:translate-x-1" />
           </button>
 
-          <div className="flex items-center justify-center space-x-2 text-xs text-[#52705B]">
-            <ShieldCheck className="w-4 h-4 text-[#059669]" />
-            <span>100% Private &middot; Stored on your device</span>
+          <div className="flex items-start justify-center gap-2 text-xs text-[#52705B] text-left max-w-md mx-auto pt-1">
+            <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
+            <span>
+              Bank alerts, manual entries, CSV and Excel files are processed locally in your browser. Optional PDF/image parsing uses server-side Google Gemini AI with your consent, and optional sign-in syncs saved transactions to Firebase Firestore.
+            </span>
           </div>
         </div>
 
