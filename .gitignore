@@ -1,23 +1,72 @@
-*.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
+# Dependencies & package manager lockfiles (npm + package-lock.json is canonical)
+node_modules/
+.pnp
+.pnp.js
+bun.lock
+bun.lockb
+
+# Production build & generated caches
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Environment files (keep .env.example tracked)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.local
+
+# Private keys, certificates & cloud service account credentials
 *.pem
 *.key
-debug.keystore
+*.p12
+*.pfx
+*.jks
+*.keystore
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+google-services-credentials*.json
+
+# Firebase CLI cache, emulator exports & debug logs
+.firebase/
+emulator-data/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+pubsub-debug.log*
+database-debug.log*
+
+# Logs, test coverage, local databases & temporary artifacts
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+coverage/
+.nyc_output/
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+*.sqlite
+*.sqlite3
+*.db
+
+# Real bank statements & personal financial documents (tests generate synthetic fixtures in memory)
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*.ofx
+*.qif
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

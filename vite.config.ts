@@ -175,6 +175,9 @@ export default defineConfig({
     hmr: false
   },
   build: {
+    outDir: 'dist/client',
+    emptyOutDir: true,
+    sourcemap: false,
     chunkSizeWarningLimit: 3000,
     rollupOptions: {
       output: {
