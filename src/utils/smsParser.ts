@@ -12,17 +12,28 @@ export interface BankSenderRule {
 }
 
 export const BANK_RULES: BankSenderRule[] = [
-  { bankName: 'GTBank', senderPatterns: ['gtbank', 'gtb', '014264', 'gtworld'] },
-  { bankName: 'Access Bank', senderPatterns: ['access', 'accessbank', 'access bank'] },
-  { bankName: 'Zenith Bank', senderPatterns: ['zenith', 'zenithbank', 'zenith direct'] },
-  { bankName: 'Kuda', senderPatterns: ['kuda', 'kudabank', 'kuda microfinance'] },
-  { bankName: 'OPay', senderPatterns: ['opay', 'opay digital', 'opayng'] },
+  { bankName: 'GTBank', senderPatterns: ['gtbank', 'gtb', '014264', 'gtworld', 'guaranty trust', 'gtco'] },
+  { bankName: 'Access Bank', senderPatterns: ['access bank', 'accessbank', 'diamond bank', 'access'] },
+  { bankName: 'Zenith Bank', senderPatterns: ['zenith bank', 'zenithbank', 'zenith direct', 'zenith'] },
+  { bankName: 'Kuda', senderPatterns: ['kuda microfinance', 'kuda bank', 'kudabank', 'kuda'] },
+  { bankName: 'OPay', senderPatterns: ['opay digital', 'opayng', 'opay', 'paycom'] },
   { bankName: 'PalmPay', senderPatterns: ['palmpay', 'palm pay'] },
-  { bankName: 'UBA', senderPatterns: ['uba', 'ubagroup', 'united bank for africa'] },
-  { bankName: 'First Bank', senderPatterns: ['firstbank', 'first bank', 'firstmonie'] },
-  { bankName: 'Stanbic IBTC', senderPatterns: ['stanbic', 'stanbicibtc', 'stanbic ibtc'] },
-  { bankName: 'Moniepoint', senderPatterns: ['moniepoint', 'monie point'] },
-  { bankName: 'Fidelity Bank', senderPatterns: ['fidelity', 'fidelitybank', 'fidelity bank'] }
+  { bankName: 'UBA', senderPatterns: ['united bank for africa', 'ubagroup', 'uba'] },
+  { bankName: 'First Bank', senderPatterns: ['first bank', 'firstbank', 'firstmonie', 'first bank of nigeria'] },
+  { bankName: 'Stanbic IBTC', senderPatterns: ['stanbic ibtc', 'stanbicibtc', 'stanbic'] },
+  { bankName: 'Moniepoint', senderPatterns: ['moniepoint', 'monie point', 'teamapt'] },
+  { bankName: 'Fidelity Bank', senderPatterns: ['fidelity bank', 'fidelitybank', 'fidelity'] },
+  { bankName: 'FCMB', senderPatterns: ['first city monument', 'fcmb'] },
+  { bankName: 'Sterling Bank', senderPatterns: ['sterling bank', 'sterlingbank', 'sterling'] },
+  { bankName: 'Wema Bank', senderPatterns: ['wema bank', 'wemabank', 'alat by wema', 'wema', 'alat'] },
+  { bankName: 'Union Bank', senderPatterns: ['union bank', 'unionbank'] },
+  { bankName: 'Polaris Bank', senderPatterns: ['polaris bank', 'polarisbank', 'polaris'] },
+  { bankName: 'Providus Bank', senderPatterns: ['providus bank', 'providusbank', 'providus'] },
+  { bankName: 'Keystone Bank', senderPatterns: ['keystone bank', 'keystonebank', 'keystone'] },
+  { bankName: 'Jaiz Bank', senderPatterns: ['jaiz bank', 'jaizbank', 'jaiz'] },
+  { bankName: 'TAJBank', senderPatterns: ['taj bank', 'tajbank'] },
+  { bankName: 'Pocket by PiggyVest', senderPatterns: ['pocket by piggyvest', 'pocketapp', 'pocket app'] },
+  { bankName: 'PiggyVest', senderPatterns: ['piggyvest', 'piggy vest', 'piggybank'] }
 ];
 
 const EXTRA_SELF_TRANSFER_PROVIDERS = [

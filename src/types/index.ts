@@ -285,10 +285,26 @@ export interface WealthInsight {
   reflection?: ReflectionType | null;
 }
 
+export type StatementImportStage =
+  | 'file_validation'
+  | 'extraction'
+  | 'ocr'
+  | 'ai_parsing'
+  | 'normalization'
+  | 'transaction_validation';
+
 export interface StatementParseResult {
   bankName: string;
   fileName: string;
   transactions: Array<Omit<TransactionEntity, 'id'>>;
   totalCredits: number;
   totalDebits: number;
+  openingBalance?: number | null;
+  closingBalance?: number | null;
+  currency?: string;
+  rowCurrencies?: Record<number, string>;
+  skippedRowCount?: number;
+  reviewWarnings?: string[];
+  flaggedRows?: Record<number, string[]>;
+  extractionMethod?: 'local_structured_pdf' | 'ai_text' | 'ai_ocr';
 }

@@ -90,6 +90,12 @@ import {
   validateTransactionCategory,
   normalizeBankNameForPersistence
 } from './utils/firestoreValidation';
+import { getStatementStageLabel } from './utils/statementNormalization';
+import {
+  CloudRetryStateSnapshot,
+  createCloudTransactionRetryCoordinator,
+  guardStatementTransactionsForNgnLedger
+} from './utils/statementPersistence';
 import type { User } from 'firebase/auth';
 
 export interface ClearStatementDataResult {
@@ -1182,6 +1188,14 @@ export function App() {
   const transactionDeletionCoordinatorRef = useRef<ReturnType<
     typeof createTransactionDeletionCoordinator
   > | null>(null);
+  const cloudRetryCoordinatorRef = useRef<ReturnType<
+    typeof createCloudTransactionRetryCoordinator
+  > | null>(null);
+  const [cloudRetryState, setCloudRetryState] = useState<CloudRetryStateSnapshot>({
+    pendingCount: 0,
+    isRetrying: false,
+    pendingUid: null
+  });
   const [completedBatchBanner, setCompletedBatchBanner] = useState<{
     outcomes: StatementReviewOutcome[];
     failedFiles: StatementBatchFailure[];
@@ -1320,6 +1334,8 @@ export function App() {
     deletedTransactionIdsRef.current.clear();
     reflectionCoordinatorRef.current?.reset();
     transactionDeletionCoordinatorRef.current?.reset();
+    cloudRetryCoordinatorRef.current?.reset();
+    setCloudRetryState({ pendingCount: 0, isRetrying: false, pendingUid: null });
     setTransactions([]);
     setAnsweredReflections({});
     setUserProfile(null);
@@ -1676,34 +1692,37 @@ export function App() {
     });
   };
 
-  const syncTransactionWithFeedback = useCallback(
-    (cloudUid: string, tx: TransactionEntity) => {
-      const startGeneration = lockBoundaryRef.current?.getGeneration() ?? 0;
-      void saveTransactionToFirestore(cloudUid, tx).then((result) => {
-        if (
-          lockBoundaryRef.current?.isCurrentlyLocked() ||
-          (lockBoundaryRef.current &&
-            lockBoundaryRef.current.getGeneration() !== startGeneration) ||
-          getVerifiedCloudUidRef.current() !== cloudUid
-        ) {
-          return;
-        }
-        if (!result.success && !result.skipped) {
-          reportStorageError(
-            result.error || 'Could not save transaction to cloud storage. Please retry.',
-            'cloud'
-          );
-        } else if (result.success && result.degraded) {
-          reportStorageError(
-            result.warning ||
-              'Transaction was saved to cloud storage, but extended metadata could not be synced under current cloud rules.',
-            'cloud'
-          );
+  const getCloudRetryCoordinator = useCallback(() => {
+    if (!cloudRetryCoordinatorRef.current) {
+      cloudRetryCoordinatorRef.current = createCloudTransactionRetryCoordinator({
+        getVerifiedCloudUid: () => getVerifiedCloudUidRef.current(),
+        getSessionGeneration: () => lockBoundaryRef.current?.getGeneration() ?? 0,
+        saveTransaction: (uid, tx) => saveTransactionToFirestore(uid, tx),
+        onError: (message) => {
+          if (message) {
+            reportStorageError(message, 'cloud');
+          } else if (storageErrorSourceRef.current === 'cloud') {
+            clearAllStorageErrors();
+          }
+        },
+        onStateChange: (snapshot) => {
+          setCloudRetryState(snapshot);
         }
       });
+    }
+    return cloudRetryCoordinatorRef.current;
+  }, [clearAllStorageErrors, reportStorageError]);
+
+  const syncTransactionWithFeedback = useCallback(
+    (cloudUid: string, tx: TransactionEntity) => {
+      void getCloudRetryCoordinator().syncBatch(cloudUid, [tx]);
     },
-    [reportStorageError]
+    [getCloudRetryCoordinator]
   );
+
+  const handleRetryFailedCloudSaves = useCallback(() => {
+    void getCloudRetryCoordinator().retryFailed();
+  }, [getCloudRetryCoordinator]);
 
   // Handle Toggle Reflection directly on a transaction
   const handleToggleTransactionReflection = (tx: TransactionEntity, reflection: ReflectionType) => {
@@ -1915,7 +1934,7 @@ export function App() {
 
     const cloudUid = getVerifiedCloudUid();
     if (cloudUid) {
-      newEntities.forEach((entity) => syncTransactionWithFeedback(cloudUid, entity));
+      void getCloudRetryCoordinator().syncBatch(cloudUid, newEntities);
     }
     setActiveTab('money');
   };
@@ -1967,13 +1986,22 @@ export function App() {
 
   // Save current statement in the sequential review queue
   const handleConfirmStatementImport = useCallback(
-    (items: Array<Omit<TransactionEntity, 'id'>>) => {
+    (items: Array<Omit<TransactionEntity, 'id'>>, rowIds?: number[]) => {
       const prev = reviewSessionRef.current;
       const currentStatement = prev.queue[0];
       if (!currentStatement) return;
 
+      // Multi-currency defense-in-depth guard: never allow foreign-currency statements or rows into NGN ledger totals
+      const currencyGuard = guardStatementTransactionsForNgnLedger(currentStatement, items, rowIds);
+      if (currencyGuard.blockedReason) {
+        reportStorageError(currencyGuard.blockedReason, 'local');
+      }
+
       // Final defense-in-depth guard against confirmed duplicates using the latest ledger
-      const { accepted } = filterOutConfirmedDuplicates(items, transactionsRef.current);
+      const { accepted } = filterOutConfirmedDuplicates(
+        currencyGuard.accepted,
+        transactionsRef.current
+      );
 
       const validAccepted: Array<{
         item: Omit<TransactionEntity, 'id'>;
@@ -2028,7 +2056,7 @@ export function App() {
 
         const cloudUid = getVerifiedCloudUid();
         if (cloudUid) {
-          newEntities.forEach((entity) => syncTransactionWithFeedback(cloudUid, entity));
+          void getCloudRetryCoordinator().syncBatch(cloudUid, newEntities);
         }
       }
 
@@ -2070,7 +2098,14 @@ export function App() {
         });
       }
     },
-    [allocateTransactionIds, commitReviewSession, getVerifiedCloudUid, persistTransactionsProtected, syncTransactionWithFeedback]
+    [
+      allocateTransactionIds,
+      commitReviewSession,
+      getCloudRetryCoordinator,
+      getVerifiedCloudUid,
+      persistTransactionsProtected,
+      reportStorageError
+    ]
   );
 
   // Skip current statement without saving its transactions or discarding remaining statements
@@ -2319,30 +2354,49 @@ export function App() {
           </div>
         )}
 
-        {storageWriteError && (
+        {(storageWriteError || cloudRetryState.pendingCount > 0) && (
           <div
             role="alert"
             className="mb-5 p-4 rounded-2xl bg-[#FFF7ED] border border-[#F5CBA7] shadow-sm text-xs flex items-start justify-between gap-3"
           >
-            <div className="flex items-start gap-2.5 text-[#9A3412]">
+            <div className="flex items-start gap-2.5 text-[#9A3412] flex-1 min-w-0">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
-              <div className="space-y-0.5">
+              <div className="space-y-1.5 flex-1 min-w-0">
                 <p className="font-bold text-[#7C2D12]">
-                  {storageErrorSource === 'cloud'
+                  {storageErrorSource === 'cloud' || cloudRetryState.pendingCount > 0
                     ? 'Cloud sync notice'
                     : 'Could not save locally protected data'}
                 </p>
-                <p>{storageWriteError}</p>
+                <p>
+                  {storageWriteError ||
+                    `${cloudRetryState.pendingCount} transaction${cloudRetryState.pendingCount === 1 ? ' is' : 's are'} waiting to sync to cloud storage. Click Retry Cloud Sync to finish saving without creating duplicates.`}
+                </p>
+                {cloudRetryState.pendingCount > 0 && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={handleRetryFailedCloudSaves}
+                      disabled={cloudRetryState.isRetrying}
+                      className="px-3 py-1.5 rounded-lg bg-[#7C2D12] hover:bg-[#9A3412] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                    >
+                      {cloudRetryState.isRetrying
+                        ? 'Retrying cloud sync...'
+                        : `Retry Cloud Sync (${cloudRetryState.pendingCount})`}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={clearAllStorageErrors}
-              aria-label="Dismiss storage error"
-              className="text-[#9A3412]/70 hover:text-[#7C2D12] p-0.5 shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {cloudRetryState.pendingCount === 0 && (
+              <button
+                type="button"
+                onClick={clearAllStorageErrors}
+                aria-label="Dismiss storage error"
+                className="text-[#9A3412]/70 hover:text-[#7C2D12] p-0.5 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         )}
 
@@ -2386,7 +2440,11 @@ export function App() {
                 <span>
                   <span className="font-semibold">Could not process: </span>
                   {completedBatchBanner.failedFiles
-                    .map((f) => `${f.fileName} (${f.error})`)
+                    .map((f) =>
+                      f.stage
+                        ? `${f.fileName} [${getStatementStageLabel(f.stage)}] (${f.error})`
+                        : `${f.fileName} (${f.error})`
+                    )
                     .join('; ')}
                 </span>
               </div>

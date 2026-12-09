@@ -180,7 +180,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'pdf-vendor': ['pdfjs-dist'],
-          'excel-vendor': ['xlsx']
+          'excel-vendor': ['fflate']
         }
       }
     }

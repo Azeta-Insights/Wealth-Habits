@@ -14,6 +14,7 @@ import {
 import {
   CategoryKey,
   PRIMARY_CATEGORY_KEYS,
+  StatementImportStage,
   StatementParseResult,
   TRANSACTION_CATEGORIES,
   TransactionEntity,
@@ -30,10 +31,12 @@ import { learnCategoryRule } from '../utils/categoryRules';
 import { getCustomCategories, getCategoryDisplay } from '../utils/customCategories';
 import { evaluateDuplicateCandidates } from '../utils/duplicateDetection';
 import { validateTransactionCategory } from '../utils/firestoreValidation';
+import { getStatementStageLabel, isStatementImportError } from '../utils/statementNormalization';
 
 export interface StatementBatchFailure {
   fileName: string;
   error: string;
+  stage?: StatementImportStage;
 }
 
 export interface StatementReviewOutcome {
@@ -52,7 +55,7 @@ interface PendingEncryptedPdf {
 type SingleFileParseOutcome =
   | { status: 'parsed'; result: StatementParseResult }
   | { status: 'password_required'; file: File; message: string }
-  | { status: 'error'; fileName: string; message: string };
+  | { status: 'error'; fileName: string; message: string; stage?: StatementImportStage };
 
 interface AddImportViewProps {
   onAddManual: (
@@ -344,7 +347,7 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
     const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(fileNameLower);
 
     try {
-      // 1. EXCEL SPREADSHEETS (.xlsx, .xls)
+      // 1. EXCEL SPREADSHEETS (.xlsx supported; legacy .xls routed here for explicit guidance)
       if (isExcel) {
         onProgress?.('Reading Excel statement and columns...');
         const result = await parseStatementExcel(file, userProfile?.displayName);
@@ -352,6 +355,7 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
           return {
             status: 'error',
             fileName: file.name,
+            stage: 'extraction',
             message:
               'No transaction rows could be found in this Excel sheet. Please verify the sheet has Date, Amount, and Narration columns.'
           };
@@ -363,30 +367,57 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
       if (isCsv && !forceAiOcr) {
         onProgress?.('Parsing CSV statement table...');
         try {
-          const excelCsvResult = await parseStatementExcel(file, userProfile?.displayName);
-          if (excelCsvResult.transactions.length > 0) {
-            return { status: 'parsed', result: excelCsvResult };
-          }
-        } catch {
-          // Fall back to direct text parsing
-        }
-
-        try {
           const text = await file.text();
           const result = parseStatementCsv(text, file.name, userProfile?.displayName);
           if (result.transactions.length === 0) {
             return {
               status: 'error',
               fileName: file.name,
-              message: 'No valid transaction rows found in statement. Please check CSV format.'
+              stage: 'extraction',
+              message:
+                'No valid transaction rows were found in this CSV statement. Please verify it contains Date, Description, and Debit/Credit or Amount columns.'
             };
           }
           return { status: 'parsed', result };
-        } catch {
+        } catch (csvErr: unknown) {
+          // If an Excel workbook was saved with a .csv extension, retry via the Excel parser
+          if (isStatementImportError(csvErr) && csvErr.code === 'binary_in_csv') {
+            try {
+              const excelCsvResult = await parseStatementExcel(file, userProfile?.displayName);
+              if (excelCsvResult.transactions.length > 0) {
+                return { status: 'parsed', result: excelCsvResult };
+              }
+            } catch (excelFallbackErr: unknown) {
+              if (
+                isStatementImportError(excelFallbackErr) &&
+                (excelFallbackErr.code === 'legacy_xls_unsupported' ||
+                  excelFallbackErr.code === 'excel_too_large' ||
+                  excelFallbackErr.code === 'excessive_worksheet_dimensions' ||
+                  excelFallbackErr.code === 'excel_archive_limit')
+              ) {
+                return {
+                  status: 'error',
+                  fileName: file.name,
+                  stage: excelFallbackErr.stage,
+                  message: excelFallbackErr.message
+                };
+              }
+              // Fall through to report the original CSV validation error
+            }
+          }
+          if (isStatementImportError(csvErr)) {
+            return {
+              status: 'error',
+              fileName: file.name,
+              stage: csvErr.stage,
+              message: csvErr.message
+            };
+          }
           return {
             status: 'error',
             fileName: file.name,
-            message: 'Failed to read or parse CSV statement file.'
+            stage: 'extraction',
+            message: 'Failed to read or parse CSV statement file. Please check that the file is not corrupted.'
           };
         }
       }
@@ -404,6 +435,7 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
           return {
             status: 'error',
             fileName: file.name,
+            stage: 'ocr',
             message: 'AI OCR scanned the image, but could not detect readable transaction rows.'
           };
         }
@@ -426,6 +458,7 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
           return {
             status: 'error',
             fileName: file.name,
+            stage: 'ai_parsing',
             message:
               'Could not detect transaction rows from this PDF statement. Try uploading an Excel (.xlsx) or CSV statement, or pasting bank alerts.'
           };
@@ -436,7 +469,8 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
       return {
         status: 'error',
         fileName: file.name,
-        message: 'Unsupported file type. Please upload a PDF, Excel (.xlsx, .xls), CSV, or photo receipt.'
+        stage: 'file_validation',
+        message: 'Unsupported file type. Please upload a PDF, Excel (.xlsx), CSV, or photo receipt.'
       };
     } catch (err: unknown) {
       if (isPasswordError(err)) {
@@ -449,10 +483,18 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
         };
       }
       const message = err instanceof Error ? err.message : String(err);
+      const stage: StatementImportStage | undefined = isStatementImportError(err)
+        ? err.stage
+        : isPdf
+          ? 'ai_parsing'
+          : isImage
+            ? 'ocr'
+            : 'extraction';
       console.warn(`Statement processing notice (${file.name}):`, message);
       return {
         status: 'error',
         fileName: file.name,
+        stage,
         message:
           message ||
           'Could not parse this statement. You can also paste your bank debit/credit alerts directly in the "Paste SMS Alert" tab.'
@@ -498,7 +540,8 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
       } else {
         failedList.push({
           fileName: outcome.fileName,
-          error: outcome.message
+          error: outcome.message,
+          stage: outcome.stage
         });
       }
     }
@@ -595,7 +638,8 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
       });
       const failure: StatementBatchFailure = {
         fileName: outcome.fileName,
-        error: outcome.message
+        error: outcome.message,
+        stage: outcome.stage
       };
       setBatchFailedFiles((prev) => [...prev, failure]);
       setShowBatchFeedback(true);
@@ -1131,7 +1175,14 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
                       <ul className="pl-5 list-disc space-y-1">
                         {batchFailedFiles.map((f, idx) => (
                           <li key={`failed-${f.fileName}-${idx}`}>
-                            <span className="font-semibold">{f.fileName}:</span> {f.error}
+                            <span className="font-semibold">{f.fileName}</span>
+                            {f.stage ? (
+                              <span className="font-medium text-[#7C2D12]">
+                                {' '}
+                                [{getStatementStageLabel(f.stage)}]
+                              </span>
+                            ) : null}
+                            : {f.error}
                           </li>
                         ))}
                       </ul>
@@ -1344,7 +1395,7 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
                     id="statement-file-input"
                     type="file"
                     multiple
-                    accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg,.webp"
+                    accept=".pdf,.xlsx,.csv,.txt,.png,.jpg,.jpeg,.webp"
                     className="hidden"
                     onChange={(e) => {
                       const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
@@ -1366,7 +1417,7 @@ export const AddImportView: React.FC<AddImportViewProps> = ({
 
                   <div className="pt-4 border-t border-[#E8EAE4] space-y-1.5 text-xs">
                     <p className="font-medium text-[#24372F]">
-                      PDF (digital &amp; scanned) <span aria-hidden="true">·</span> Excel (.xlsx, .xls){' '}
+                      PDF (digital &amp; scanned) <span aria-hidden="true">·</span> Excel (.xlsx){' '}
                       <span aria-hidden="true">·</span> CSV <span aria-hidden="true">·</span> Photo
                     </p>
                     <p className="text-[11px] text-[#292D2A]/60">

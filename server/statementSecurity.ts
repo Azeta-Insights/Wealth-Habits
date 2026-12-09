@@ -11,7 +11,7 @@ export const MAX_STATEMENT_JSON_BYTES = 16 * 1024 * 1024; // 16 MB JSON envelope
 export const MAX_STATEMENT_BINARY_BYTES = 10 * 1024 * 1024; // 10 MB decoded PDF/image
 export const MIN_STATEMENT_BINARY_BYTES = 32;
 export const MAX_EXTRACTED_TEXT_INPUT_CHARS = 100_000;
-export const MAX_EXTRACTED_TEXT_GEMINI_CHARS = 30_000;
+export const MAX_EXTRACTED_TEXT_GEMINI_CHARS = MAX_EXTRACTED_TEXT_INPUT_CHARS;
 export const MIN_EXTRACTED_TEXT_CHARS = 51;
 export const MAX_FILE_NAME_LENGTH = 200;
 
@@ -254,13 +254,26 @@ export function detectMimeTypeFromMagicBytes(buf: Buffer): string | null {
     return null;
   }
 
-  // PDF: %PDF-
+  // PDF: %PDF- (optionally preceded by UTF-8 BOM or leading ASCII whitespace only)
+  let pdfOffset = 0;
+  if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    pdfOffset = 3;
+  }
+  while (
+    pdfOffset < Math.min(buf.length - 5, 64) &&
+    (buf[pdfOffset] === 0x20 ||
+      buf[pdfOffset] === 0x09 ||
+      buf[pdfOffset] === 0x0a ||
+      buf[pdfOffset] === 0x0d)
+  ) {
+    pdfOffset++;
+  }
   if (
-    buf[0] === 0x25 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x44 &&
-    buf[3] === 0x46 &&
-    buf[4] === 0x2d
+    buf[pdfOffset] === 0x25 &&
+    buf[pdfOffset + 1] === 0x50 &&
+    buf[pdfOffset + 2] === 0x44 &&
+    buf[pdfOffset + 3] === 0x46 &&
+    buf[pdfOffset + 4] === 0x2d
   ) {
     return 'application/pdf';
   }
@@ -315,6 +328,8 @@ export type ValidatedStatementPayload =
       mode: 'text';
       safeFileName: string;
       sanitizedText: string;
+      pageCount?: number;
+      extractedTextChars?: number;
     }
   | {
       valid: true;
@@ -323,6 +338,7 @@ export type ValidatedStatementPayload =
       cleanBase64: string;
       detectedMimeType: string;
       decodedByteLength: number;
+      pageCount?: number;
     }
   | {
       valid: false;
@@ -344,7 +360,7 @@ export function validateStatementRequestPayload(body: unknown): ValidatedStateme
   }
 
   const record = body as Record<string, unknown>;
-  const { extractedText, fileBase64, mimeType, fileName } = record;
+  const { extractedText, fileBase64, mimeType, fileName, pageCount, extractedTextChars } = record;
 
   if (fileName !== undefined && typeof fileName !== 'string') {
     return {
@@ -375,6 +391,40 @@ export function validateStatementRequestPayload(body: unknown): ValidatedStateme
     };
   }
 
+  let safePageCount: number | undefined;
+  if (pageCount !== undefined) {
+    if (
+      typeof pageCount !== 'number' ||
+      !Number.isInteger(pageCount) ||
+      pageCount < 0 ||
+      pageCount > 1_000
+    ) {
+      return {
+        valid: false,
+        status: 400,
+        error: 'Invalid statement page metadata.'
+      };
+    }
+    safePageCount = pageCount;
+  }
+
+  let safeExtractedTextChars: number | undefined;
+  if (extractedTextChars !== undefined) {
+    if (
+      typeof extractedTextChars !== 'number' ||
+      !Number.isInteger(extractedTextChars) ||
+      extractedTextChars < 0 ||
+      extractedTextChars > 5_000_000
+    ) {
+      return {
+        valid: false,
+        status: 400,
+        error: 'Invalid statement size metadata.'
+      };
+    }
+    safeExtractedTextChars = extractedTextChars;
+  }
+
   const safeFileName = sanitizeFileName(fileName);
 
   // Branch 1: Extracted PDF text payload
@@ -402,7 +452,9 @@ export function validateStatementRequestPayload(body: unknown): ValidatedStateme
         valid: true,
         mode: 'text',
         safeFileName,
-        sanitizedText: trimmedText.slice(0, MAX_EXTRACTED_TEXT_GEMINI_CHARS)
+        sanitizedText: trimmedText.slice(0, MAX_EXTRACTED_TEXT_GEMINI_CHARS),
+        ...(safePageCount !== undefined ? { pageCount: safePageCount } : {}),
+        ...(safeExtractedTextChars !== undefined ? { extractedTextChars: safeExtractedTextChars } : {})
       };
     }
 
@@ -529,7 +581,8 @@ export function validateStatementRequestPayload(body: unknown): ValidatedStateme
       safeFileName,
       cleanBase64,
       detectedMimeType: magicMimeType,
-      decodedByteLength: decoded.length
+      decodedByteLength: decoded.length,
+      ...(safePageCount !== undefined ? { pageCount: safePageCount } : {})
     };
   }
 

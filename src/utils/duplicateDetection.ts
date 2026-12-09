@@ -42,7 +42,17 @@ const PROVIDER_ALIASES: Array<{ canonical: string; patterns: string[] }> = [
   { canonical: 'carbon', patterns: ['carbon'] },
   { canonical: 'fairmoney', patterns: ['fairmoney', 'fair money'] },
   { canonical: 'vbank', patterns: ['vfd', 'vbank'] },
-  { canonical: 'piggyvest', patterns: ['piggyvest', 'piggy vest', 'piggybank', 'piggy bank'] }
+  { canonical: 'piggyvest', patterns: ['piggyvest', 'piggy vest', 'piggybank', 'piggy bank'] },
+  { canonical: 'pocket', patterns: ['pocketapp', 'pocket app'] },
+  { canonical: 'wise', patterns: ['transferwise', 'wise payments', 'wise'] },
+  { canonical: 'revolut', patterns: ['revolut'] },
+  { canonical: 'monzo', patterns: ['monzo'] },
+  { canonical: 'barclays', patterns: ['barclays'] },
+  { canonical: 'hsbc', patterns: ['hsbc'] },
+  { canonical: 'chase', patterns: ['jpmorgan chase', 'chase bank', 'chase'] },
+  { canonical: 'bankofamerica', patterns: ['bank of america', 'bofa'] },
+  { canonical: 'citibank', patterns: ['citibank', 'citigroup'] },
+  { canonical: 'payoneer', patterns: ['payoneer'] }
 ];
 
 const GENERIC_PROVIDERS = new Set([
@@ -409,58 +419,98 @@ export function areAccountIdentifiersCompatible(
   return accountA === accountB || accountA.endsWith(accountB) || accountB.endsWith(accountA);
 }
 
+const MONTH_PREFIXES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function parseMonthIndex(rawMonth: string): number {
+  const numeric = Number(rawMonth);
+  if (!isNaN(numeric) && /^\d+$/.test(rawMonth)) {
+    const idx = numeric - 1;
+    return idx >= 0 && idx <= 11 ? idx : -1;
+  }
+  return MONTH_PREFIXES.indexOf(rawMonth.toLowerCase().slice(0, 3));
+}
+
+function applyMeridiem(hour: number, meridiem?: string): number {
+  const upper = meridiem?.toUpperCase();
+  if (upper === 'PM' && hour < 12) return hour + 12;
+  if (upper === 'AM' && hour === 12) return 0;
+  return hour;
+}
+
 /**
  * Parse a date or datetime string into epoch ms while avoiding UTC midnight timezone drift
- * for date-only ISO strings (YYYY-MM-DD).
+ * for date-only ISO strings (YYYY-MM-DD) and month-name statement formats (e.g. OPay/Pocket).
  */
 export function parseStatementTimestamp(rawDate?: string | null): number | null {
   if (!rawDate || !rawDate.trim()) return null;
   const trimmed = rawDate.trim();
 
-  // ISO YYYY-MM-DD with optional time (HH:MM or HH:MM:SS)
+  // ISO YYYY-MM-DD with optional time (HH:MM or HH:MM:SS, optional AM/PM)
   const isoMatch = trimmed.match(
-    /^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+    /^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
   );
   if (isoMatch) {
     const year = parseInt(isoMatch[1], 10);
     const month = parseInt(isoMatch[2], 10) - 1;
     const day = parseInt(isoMatch[3], 10);
-    const hour = isoMatch[4] ? parseInt(isoMatch[4], 10) : 0;
+    const hour = applyMeridiem(isoMatch[4] ? parseInt(isoMatch[4], 10) : 0, isoMatch[7]);
     const minute = isoMatch[5] ? parseInt(isoMatch[5], 10) : 0;
     const second = isoMatch[6] ? parseInt(isoMatch[6], 10) : 0;
     const dt = new Date(year, month, day, hour, minute, second, 0);
     if (!isNaN(dt.getTime())) return dt.getTime();
   }
 
-  // Nigerian DD/MM/YYYY, DD-MM-YYYY, DD-MMM-YYYY with optional time (HH:MM or HH:MM:SS)
+  // Year-first month-name format (e.g. OPay "2026 Apr 15 14:32:10" or "2026-Apr-15 14:32:10")
+  const ymdNamedMatch = trimmed.match(
+    /^(\d{4})[\/\-. ]+([A-Za-z]{3,9})[\/\-. ]+(\d{1,2})(?:[,\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
+  );
+  if (ymdNamedMatch) {
+    const year = parseInt(ymdNamedMatch[1], 10);
+    const month = parseMonthIndex(ymdNamedMatch[2]);
+    const day = parseInt(ymdNamedMatch[3], 10);
+    if (month !== -1) {
+      const hour = applyMeridiem(ymdNamedMatch[4] ? parseInt(ymdNamedMatch[4], 10) : 0, ymdNamedMatch[7]);
+      const minute = ymdNamedMatch[5] ? parseInt(ymdNamedMatch[5], 10) : 0;
+      const second = ymdNamedMatch[6] ? parseInt(ymdNamedMatch[6], 10) : 0;
+      const dt = new Date(year, month, day, hour, minute, second, 0);
+      if (!isNaN(dt.getTime())) return dt.getTime();
+    }
+  }
+
+  // Nigerian DD/MM/YYYY, DD-MM-YYYY, DD-MMM-YYYY, DD MMM YYYY with optional time
   const dmyMatch = trimmed.match(
     /^(\d{1,2})[\/\-. ]([0-9]{1,2}|[A-Za-z]{3,9})[\/\-. ](\d{2,4})(?:[,\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
   );
   if (dmyMatch) {
     const day = parseInt(dmyMatch[1], 10);
-    const rawMonth = dmyMatch[2];
+    const month = parseMonthIndex(dmyMatch[2]);
     let year = parseInt(dmyMatch[3], 10);
     if (year < 100) year += 2000;
 
-    let month = 0;
-    if (isNaN(Number(rawMonth))) {
-      const mNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-      const idx = mNames.indexOf(rawMonth.toLowerCase().slice(0, 3));
-      if (idx === -1) return null;
-      month = idx;
-    } else {
-      month = parseInt(rawMonth, 10) - 1;
+    if (month !== -1) {
+      const hour = applyMeridiem(dmyMatch[4] ? parseInt(dmyMatch[4], 10) : 0, dmyMatch[7]);
+      const minute = dmyMatch[5] ? parseInt(dmyMatch[5], 10) : 0;
+      const second = dmyMatch[6] ? parseInt(dmyMatch[6], 10) : 0;
+      const dt = new Date(year, month, day, hour, minute, second, 0);
+      if (!isNaN(dt.getTime())) return dt.getTime();
     }
+  }
 
-    let hour = dmyMatch[4] ? parseInt(dmyMatch[4], 10) : 0;
-    const minute = dmyMatch[5] ? parseInt(dmyMatch[5], 10) : 0;
-    const second = dmyMatch[6] ? parseInt(dmyMatch[6], 10) : 0;
-    const meridiem = dmyMatch[7]?.toUpperCase();
-    if (meridiem === 'PM' && hour < 12) hour += 12;
-    if (meridiem === 'AM' && hour === 12) hour = 0;
-
-    const dt = new Date(year, month, day, hour, minute, second, 0);
-    if (!isNaN(dt.getTime())) return dt.getTime();
+  // Month-first named format (e.g. "Apr 15, 2026 14:32:10" or "April 15, 2026 02:32 PM")
+  const mdyNamedMatch = trimmed.match(
+    /^([A-Za-z]{3,9})[\s\-]+(\d{1,2})(?:st|nd|rd|th)?[,\s\-]+(\d{4})(?:[,\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
+  );
+  if (mdyNamedMatch) {
+    const month = parseMonthIndex(mdyNamedMatch[1]);
+    const day = parseInt(mdyNamedMatch[2], 10);
+    const year = parseInt(mdyNamedMatch[3], 10);
+    if (month !== -1) {
+      const hour = applyMeridiem(mdyNamedMatch[4] ? parseInt(mdyNamedMatch[4], 10) : 0, mdyNamedMatch[7]);
+      const minute = mdyNamedMatch[5] ? parseInt(mdyNamedMatch[5], 10) : 0;
+      const second = mdyNamedMatch[6] ? parseInt(mdyNamedMatch[6], 10) : 0;
+      const dt = new Date(year, month, day, hour, minute, second, 0);
+      if (!isNaN(dt.getTime())) return dt.getTime();
+    }
   }
 
   const parsed = Date.parse(trimmed);

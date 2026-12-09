@@ -1,16 +1,18 @@
 import express from 'express';
 import http from 'http';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './server/apiApp';
 
 async function startServer() {
   const app = createApiApp();
   const server = http.createServer(app);
+  server.requestTimeout = 130_000;
+  server.keepAliveTimeout = 65_000;
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
   // Vite middleware for development; static dist serving in production
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
