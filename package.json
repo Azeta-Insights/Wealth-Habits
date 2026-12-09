@@ -7,9 +7,18 @@
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/server/server.cjs",
     "start": "node dist/server/server.cjs",
-    "lint": "tsc --noEmit",
+    "typecheck:client": "tsc --noEmit",
+    "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
+    "typecheck:node": "tsc -p tsconfig.node.json --noEmit",
+    "typecheck:scripts": "tsc -p tsconfig.scripts.json --noEmit",
+    "typecheck": "npm run typecheck:client && npm run typecheck:server && npm run typecheck:node && npm run typecheck:scripts",
+    "lint": "npm run typecheck",
     "preview": "vite preview",
-    "test:rules": "firebase emulators:exec --only firestore --project wealthhabitsapp \"npx tsx scripts/firestore.rules.test.ts\""
+    "test:unit": "node scripts/runVerifySuites.mjs",
+    "test:security": "tsx scripts/verifyParseStatementSecurity.ts && tsx scripts/verifyHardenedExcelImport.ts && tsx scripts/verifyFieldValidation.ts",
+    "test:production-smoke": "tsx scripts/verifyProductionBundleIsolation.ts",
+    "test": "npm run test:unit",
+    "test:rules": "npx --yes firebase-tools@15.38.1 emulators:exec --only firestore --project wealthhabitsapp \"npx tsx scripts/firestore.rules.test.ts\""
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

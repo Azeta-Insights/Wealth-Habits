@@ -33,15 +33,25 @@ npm ci
 # Local development server (Express + Vite middleware on port 3000)
 npm run dev
 
-# TypeScript type-checking
+# Unified TypeScript type-checking (client, server, Vite config, and test scripts)
 npm run lint
+
+# Run all 15 offline verification suites (unit, import, integrity, and security)
+npm test
+
+# Run focused security suites (API auth/rate-limiting, hardened Excel, field validation)
+npm run test:security
 
 # Production build (frontend -> dist/client/, backend -> dist/server/server.cjs)
 npm run build
 
+# Run production bundle isolation & runtime smoke test (requires `npm run build` first)
+npm run test:production-smoke
+
 # Start production server
 NODE_ENV=production npm start
 
-# Run Firestore security rules emulator tests (requires Firebase CLI & Java)
+# Run Firestore security rules emulator tests via pinned firebase-tools@15.38.1
+# Note: Requires Java 21 (CI workflows must provision Java 21 before executing this command)
 npm run test:rules
 ```

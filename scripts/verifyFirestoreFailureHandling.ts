@@ -499,7 +499,7 @@ async function runTests() {
   // 9. Boundary controller routes transaction listener errors cleanly and blocks stale errors after account switch
   await test('PinLockBoundaryController forwards active transaction listener errors and drops stale errors after switch/lock', async () => {
     let activeUser: { uid: string } | null = { uid: 'user_a' };
-    let txErrCallback: ((msg: string) => void) | null = null;
+    const listenerRef: { onError: ((msg: string) => void) | null } = { onError: null };
     const surfacedErrors: Array<{ uid: string; message: string }> = [];
 
     const controller = createPinLockBoundaryController({
@@ -530,10 +530,11 @@ async function runTests() {
       }),
       clearLocalAccountData: async () => ({
         success: true,
-        clearedKeys: []
+        localStorageCleared: true,
+        indexedDbCleared: true
       }),
       reconcileAccountOwnership: async (uid) => ({
-        action: uid ? 'claimed_empty' : 'guest_local',
+        action: uid ? 'claimed_empty' : 'kept_local_offline',
         ownerUid: uid,
         canHydrateLocal: true,
         quarantinedKeys: []
@@ -541,7 +542,7 @@ async function runTests() {
       scrubSensitiveState: () => {},
       setLockedState: () => {},
       subscribeToTransactions: (_uid, _onUpdate, onError) => {
-        txErrCallback = onError ?? null;
+        listenerRef.onError = onError ?? null;
         return () => {};
       },
       onTransactionsReceived: () => {},
@@ -553,22 +554,23 @@ async function runTests() {
 
     await controller.handleAuthStateChangeAsync(activeUser as never, { onboarded: true });
     controller.syncTransactionSubscription({ onboarded: true, firebaseUid: 'user_a' });
-    assert.ok(txErrCallback);
+    assert.ok(listenerRef.onError);
 
-    txErrCallback!('Permission denied for user_a');
+    const userACallback = listenerRef.onError;
+    userACallback('Permission denied for user_a');
     assert.equal(surfacedErrors.length, 1);
     assert.equal(surfacedErrors[0].uid, 'user_a');
 
     // Switch account to user_b; invoking user_a's stale callback must NOT surface
-    const staleUserACallback = txErrCallback!;
     activeUser = { uid: 'user_b' };
     await controller.handleAuthStateChangeAsync(activeUser as never, { onboarded: true });
     controller.syncTransactionSubscription({ onboarded: true, firebaseUid: 'user_b' });
-    staleUserACallback('Stale error from user_a');
+    userACallback('Stale error from user_a');
     assert.equal(surfacedErrors.length, 1);
 
     // Lock session; invoking user_b's callback after lock must NOT surface
-    const userBCallback = txErrCallback!;
+    assert.ok(listenerRef.onError);
+    const userBCallback = listenerRef.onError;
     controller.lockNow();
     userBCallback('Late error after lock');
     assert.equal(surfacedErrors.length, 1);

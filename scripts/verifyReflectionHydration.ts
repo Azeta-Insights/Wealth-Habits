@@ -152,6 +152,7 @@ function createBoundaryAndCoordinatorHarness(options?: {
     applyUnlockedProfile: () => {},
     hydrateLocalData: async () => ({
       success: true,
+      locked: false,
       transactions: [...persistedTransactions],
       reflections: { ...persistedReflections },
       profile: null,
@@ -161,10 +162,10 @@ function createBoundaryAndCoordinatorHarness(options?: {
     clearLocalAccountData: async () => {
       persistedReflections = {};
       persistedTransactions = [];
-      return { success: true, clearedKeys: ['transactions', 'reflections'] };
+      return { success: true, localStorageCleared: true, indexedDbCleared: true };
     },
     reconcileAccountOwnership: async (uid) => ({
-      action: uid ? 'claimed_empty' : 'guest_local',
+      action: uid ? 'claimed_empty' : 'kept_local_offline',
       ownerUid: uid,
       canHydrateLocal: true,
       quarantinedKeys: []

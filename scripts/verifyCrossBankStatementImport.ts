@@ -19,18 +19,22 @@ import {
 import { TransactionEntity } from '../src/types';
 
 function createMockTokenVerifier(): FirebaseTokenVerifier {
+  const nowSec = Math.floor(Date.now() / 1000);
   const user: VerifiedFirebaseUser = {
     uid: 'cross-bank-test-uid',
     isAnonymous: false,
-    email: 'tester@example.com',
-    signInProvider: 'google.com'
+    signInProvider: 'google.com',
+    authTime: nowSec - 60,
+    issuedAt: nowSec - 60,
+    expiresAt: nowSec + 3600
   };
   return {
+    projectId: 'wealthhabitsapp',
     verifyIdToken: async (token: string) => {
       if (token === 'valid-cross-bank-token') {
         return { valid: true, user };
       }
-      return { valid: false, status: 401, code: 'invalid_token' };
+      return { valid: false, status: 401, code: 'invalid_signature' };
     }
   };
 }

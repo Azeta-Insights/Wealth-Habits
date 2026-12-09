@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify:
+    name: Build, Typecheck & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Java 21 for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Log toolchain versions
+        run: |
+          node -v
+          npm -v
+          java -version
+
+      - name: Install dependencies (clean)
+        run: npm ci
+
+      - name: Type-check all TypeScript targets
+        run: npm run lint
+
+      - name: Build frontend and backend
+        run: npm run build
+
+      - name: Run unit and verification suites
+        run: npm test
+
+      - name: Run security verification suites
+        run: npm run test:security
+
+      - name: Run production bundle isolation smoke test
+        run: npm run test:production-smoke
+
+      - name: Run Firestore security rules tests
+        run: npm run test:rules

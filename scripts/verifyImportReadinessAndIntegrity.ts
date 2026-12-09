@@ -99,8 +99,6 @@ async function withMockStatementServer<T>(
   const verifiedUser: VerifiedFirebaseUser = {
     uid: 'user-readiness-audit-1',
     isAnonymous: false,
-    email: 'audit@wealthhabits.test',
-    emailVerified: true,
     signInProvider: 'google.com',
     authTime: nowSec - 60,
     issuedAt: nowSec - 60,
@@ -110,6 +108,7 @@ async function withMockStatementServer<T>(
   const app = createApiApp({
     getGeminiKeys: () => ['test-gemini-key'],
     tokenVerifier: {
+      projectId: 'wealthhabitsapp',
       verifyIdToken: async (token) => {
         if (token === 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhdWRpdCJ9.c2lnbmF0dXJl') {
           return { valid: true, user: verifiedUser };
