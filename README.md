@@ -54,4 +54,8 @@ NODE_ENV=production npm start
 # Run Firestore security rules emulator tests via pinned firebase-tools@15.38.1
 # Note: Requires Java 21 (CI workflows must provision Java 21 before executing this command)
 npm run test:rules
+
+## Development Workflow
+
+Application changes are developed on feature branches, tested through GitHub Actions, and merged into main through pull requests.
 ```
